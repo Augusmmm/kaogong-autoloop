@@ -280,6 +280,8 @@ class KaogongHandler(BaseHTTPRequestHandler):
         # 静态资源
         if path == "/" or path == "/index.html":
             return self._send_file(FRONTEND_DIR / "index.html", "text/html")
+        if path == "/manifest.json":
+            return self._send_file(FRONTEND_DIR / "manifest.json", "application/manifest+json")
         if path.startswith("/static/"):
             rel = path[len("/static/") :]
             safe = (FRONTEND_DIR / rel).resolve()

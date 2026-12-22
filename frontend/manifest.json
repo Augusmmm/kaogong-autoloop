@@ -1,0 +1,18 @@
+{
+  "name": "公考闭环 · 粉笔错题公式复盘台",
+  "short_name": "公考闭环",
+  "description": "基本公式、粉笔错题集（SM-2）、试卷复盘与 Agent-Autoloop 自动化学习台",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f3ec",
+  "theme_color": "#161b24",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
