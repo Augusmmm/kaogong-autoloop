@@ -26,6 +26,7 @@ from backend.auth import (  # noqa: E402
     SESSION_COOKIE,
     SESSION_TTL,
     ensure_auth_config,
+    is_cloudflare_access_authenticated,
     is_local_direct_request,
     make_session_token,
     verify_password,
@@ -280,6 +281,8 @@ class KaogongHandler(BaseHTTPRequestHandler):
 
     def _is_authenticated(self) -> bool:
         if is_local_direct_request(self.headers):
+            return True
+        if is_cloudflare_access_authenticated(self.headers):
             return True
         return verify_session_cookie(self.headers.get("Cookie"))
 

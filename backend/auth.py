@@ -1,10 +1,10 @@
-"""内置口令 + HMAC 会话 Cookie 认证模块（用于公网 Tunnel 访问保护）。
+"""认证模块：支持 Cloudflare Access RS256 JWT 验签 + 本地口令 Cookie 双模式保护。
 
 安全设计：
-- 口令仅以加盐 PBKDF2-SHA256 哈希存储在 ~/.cloudflared/kaogong.auth（chmod 600，绝不入 Git）
-- Cookie 采用 HMAC-SHA256 签名，HttpOnly + SameSite=Lax（HTTPS 下自动带 Secure），默认 30 天有效
-- 所有页面、API、原题切片图、复盘报告统一受保护；仅放行 /login、/api/login、/manifest.json、/static/icon.svg
-- 简单的内存失败限流（同一来源 10 分钟内失败 ≥ 10 次暂锁 5 分钟）
+- 经 Cloudflare Tunnel 访问时，使用 PyJWT + Cloudflare JWKS 严格验签 `Cf-Access-Jwt-Assertion`（RS256、aud、exp、email）
+- 若无 Cloudflare Access 头，回退到内置加盐 PBKDF2-SHA256 口令 + HMAC-SHA256 签名 Cookie（30 天，HttpOnly/SameSite=Lax/Secure）
+- 仅直接来自本机 127.0.0.1 / localhost 且无任何反代头的请求免登录直达
+- 简单的内存失败限流（10 分钟内失败 ≥10 次暂锁 5 分钟）
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import json
 import os
 import secrets
 import time
+import urllib.request
 from http.cookies import SimpleCookie
 from pathlib import Path
 
@@ -23,7 +24,67 @@ AUTH_FILE = Path.home() / ".cloudflared" / "kaogong.auth"
 SESSION_COOKIE = "kaogong_session"
 SESSION_TTL = 30 * 24 * 3600  # 30 天
 
+CF_TEAM_DOMAIN = "https://white-sun-8a25.cloudflareaccess.com"
+CF_ACCESS_AUD = "490ab2c948e3caa4ef7f972a2cbe7fef6a03d1af5a5ad9a9ec99b90485c8b026"
+ALLOWED_CF_EMAILS = {"fu603650771@gmail.com"}
+
 _FAIL_BUCKETS: dict[str, list[float]] = {}
+_JWKS_CACHE: dict = {"fetched_at": 0.0, "keys": {}}
+
+
+def _get_cf_public_keys(force: bool = False) -> dict:
+    now = time.time()
+    if not force and _JWKS_CACHE["keys"] and (now - _JWKS_CACHE["fetched_at"] < 3600):
+        return _JWKS_CACHE["keys"]
+    try:
+        import jwt  # noqa: PLC0415
+
+        url = f"{CF_TEAM_DOMAIN}/cdn-cgi/access/certs"
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        keys = {}
+        for jwk in data.get("keys", []):
+            kid = jwk.get("kid")
+            if kid:
+                keys[kid] = jwt.algorithms.RSAAlgorithm.from_jwk(json.dumps(jwk))
+        if keys:
+            _JWKS_CACHE["keys"] = keys
+            _JWKS_CACHE["fetched_at"] = now
+        return keys
+    except Exception:
+        return _JWKS_CACHE["keys"]
+
+
+def is_cloudflare_access_authenticated(headers) -> bool:
+    """严格验证 Cloudflare Access 签发的 RS256 JWT（签名、aud、exp、email）。"""
+    token = (headers.get("Cf-Access-Jwt-Assertion") or "").strip()
+    if not token:
+        return False
+    try:
+        import jwt  # noqa: PLC0415
+
+        header = jwt.get_unverified_header(token)
+        kid = header.get("kid")
+        if not kid:
+            return False
+        keys = _get_cf_public_keys()
+        pub = keys.get(kid)
+        if not pub:
+            keys = _get_cf_public_keys(force=True)
+            pub = keys.get(kid)
+        if not pub:
+            return False
+        claims = jwt.decode(
+            token,
+            key=pub,
+            algorithms=["RS256"],
+            audience=CF_ACCESS_AUD,
+            issuer=CF_TEAM_DOMAIN,
+        )
+        email = str(claims.get("email") or "").strip().lower()
+        return email in ALLOWED_CF_EMAILS
+    except Exception:
+        return False
 
 
 def _hash_password(password: str, salt_hex: str) -> str:
@@ -36,7 +97,6 @@ def ensure_auth_config() -> dict:
     if AUTH_FILE.is_file():
         return json.loads(AUTH_FILE.read_text(encoding="utf-8"))
     AUTH_FILE.parent.mkdir(parents=True, exist_ok=True)
-    # 易读易输的 12 位口令（例如 KG-xxxx-xxxx）
     raw_pw = f"KG-{secrets.token_urlsafe(9).replace('-', '').replace('_', '')[:8]}"
     salt = secrets.token_hex(16)
     secret = secrets.token_hex(32)
@@ -108,7 +168,7 @@ def verify_session_cookie(cookie_header: str | None) -> bool:
 
 
 def is_local_direct_request(headers) -> bool:
-    """仅当请求直接来自本机 127.0.0.1 且没有任何反代/CF 头时放行（方便本机与 smoke test）。"""
+    """仅当请求直接来自本机 127.0.0.1 且没有任何反代/CF 头时放行。"""
     if headers.get("CF-Connecting-IP") or headers.get("CF-Ray") or headers.get("X-Forwarded-For"):
         return False
     host = (headers.get("Host") or "").split(":")[0].lower()
