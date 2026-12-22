@@ -1,0 +1,42 @@
+# 本地运行时、题库数据库与敏感信息（禁止提交到 Git）
+.env
+.env.*
+secrets.env
+deepseek.env
+*.key
+*.pem
+hub.db
+hub.db-*
+master.key
+config.json
+rules.json
+rules.generated.json
+*.local.json
+
+# 粉笔导入题库、截图与运行时状态（含版权题目及个人作答记录）
+data/
+runs/
+logs/
+*.log
+*.tmp
+*.db
+*.db-shm
+*.db-wal
+
+# 个人复盘生成报告（按需本地保留）
+knowledge/reviews/
+knowledge/daily/
+
+# Python / OS / IDE
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+node_modules/
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp

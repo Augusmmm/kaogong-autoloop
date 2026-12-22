@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>公考闭环 · 粉笔错题公式复盘台</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 侧边栏 -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">公</div>
+        <div>
+          <div class="brand-title">公考闭环</div>
+          <div class="brand-sub">粉笔题库 × Autoloop</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-tab="today">
+          <span class="nav-icon">◎</span>
+          <span>今日工作台</span>
+          <span class="nav-badge" id="nav-due-badge">0</span>
+        </button>
+        <button class="nav-item" data-tab="formulas">
+          <span class="nav-icon">∑</span>
+          <span>基本公式</span>
+        </button>
+        <button class="nav-item" data-tab="bank">
+          <span class="nav-icon">▤</span>
+          <span>粉笔题库</span>
+        </button>
+        <button class="nav-item" data-tab="wrong">
+          <span class="nav-icon">✕</span>
+          <span>错题集</span>
+        </button>
+        <button class="nav-item" data-tab="reviews">
+          <span class="nav-icon">◈</span>
+          <span>复盘中心</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="autoloop-pill" id="autoloop-pill">
+          <span class="dot offline" id="al-dot"></span>
+          <span id="al-text">检测中台…</span>
+        </div>
+        <button class="btn btn-outline btn-sm full-w" id="btn-open-import">+ 导入粉笔 PDF</button>
+      </div>
+    </aside>
+
+    <!-- 主内容区 -->
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">今日工作台</h1>
+          <p class="topbar-sub" id="page-sub">不用想今天学什么，按下面 3 步走就行。</p>
+        </div>
+        <div class="topbar-actions" id="topbar-actions">
+          <button class="btn btn-ghost btn-sm" id="btn-quick-drill">⚡ 百化分速算</button>
+          <button class="btn btn-primary btn-sm" id="btn-start-due">开始清今日错题</button>
+        </div>
+      </header>
+
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- Tab 1: 今日工作台 -->
+      <section class="tab-panel active" id="tab-today">
+        <div class="kpi-grid" id="kpi-grid"></div>
+
+        <div class="card next-steps-card">
+          <div class="card-head">
+            <div>
+              <h2>现在就做这 3 件事</h2>
+              <p class="muted">系统已根据你的粉笔真题薄弱点自动排好优先级</p>
+            </div>
+            <span class="tag tag-accent" id="focus-module-tag">重点攻克</span>
+          </div>
+          <div class="steps-row" id="daily-steps"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>六模块正确率：历史 vs 最新 vs 目标</h2>
+              <span class="muted small" id="latest-paper-label"></span>
+            </div>
+            <div id="module-bars" class="module-bars"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>错因分布（点标签直达错题）</h2>
+              <button class="btn btn-ghost btn-xs" onclick="switchTab('wrong')">查看全部 →</button>
+            </div>
+            <div id="error-tag-cloud" class="tag-cloud"></div>
+
+            <div class="divider"></div>
+            <div class="card-head compact">
+              <h3>考场止损铁律（来自 2026 浙江 B 复盘）</h3>
+            </div>
+            <ul class="discipline-list">
+              <li><b>资料分析 ≤ 22 分钟</b>：每篇 7 分钟，动笔前先写定义式，区分增量 vs 增速。</li>
+              <li><b>数量关系 ≥ 15 分钟</b>：挑 8 道工程/利润/容斥/基础题 + 均匀蒙剩余题。</li>
+              <li><b>单题 120 秒必止损</b>：没思路立刻标记跳过，别让 1 题拖垮整张卷。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Agent-Autoloop 自动化中台</h2>
+              <p class="muted">复盘任务直接派发给本机 DeepSeek / Gemini，完成后飞书与桌面通知你</p>
+            </div>
+            <div class="btn-group">
+              <button class="btn btn-outline btn-sm" id="btn-al-daily">生成今日复盘简报</button>
+              <button class="btn btn-primary btn-sm" id="btn-al-review">AI 深化复盘</button>
+              <button class="btn btn-ghost btn-sm" id="btn-al-weekly">触发周度复盘</button>
+            </div>
+          </div>
+          <div id="autoloop-panel" class="autoloop-panel"></div>
+        </div>
+      </section>
+
+      <!-- Tab 2: 基本公式 -->
+      <section class="tab-panel" id="tab-formulas">
+        <div class="toolbar">
+          <div class="pill-group" id="formula-module-pills"></div>
+          <div class="toolbar-right">
+            <input type="search" id="formula-search" class="input" placeholder="搜索公式 / 信号词 / 口诀…" />
+            <select id="formula-mastery-filter" class="select">
+              <option value="">全部掌握度</option>
+              <option value="unseen">未背</option>
+              <option value="fuzzy">模糊</option>
+              <option value="mastered">熟练</option>
+            </select>
+            <label class="toggle">
+              <input type="checkbox" id="toggle-blind-mode" />
+              <span>遮挡背诵</span>
+            </label>
+            <button class="btn btn-primary btn-sm" id="btn-add-formula">+ 新增公式</button>
+          </div>
+        </div>
+        <div class="formula-grid" id="formula-grid"></div>
+      </section>
+
+      <!-- Tab 3: 粉笔题库 -->
+      <section class="tab-panel" id="tab-bank">
+        <div class="toolbar">
+          <select id="bank-paper-filter" class="select wide">
+            <option value="">全部粉笔试卷与收藏集</option>
+          </select>
+          <select id="bank-module-filter" class="select">
+            <option value="">全部模块</option>
+          </select>
+          <select id="bank-status-filter" class="select">
+            <option value="">全部状态</option>
+            <option value="wrong">只看错题</option>
+            <option value="correct">只看对题</option>
+            <option value="starred">只看收藏</option>
+            <option value="unanswered">收藏集/未判分</option>
+            <option value="visual">含原图/公式图</option>
+          </select>
+          <input type="search" id="bank-search" class="input" placeholder="搜索题干关键词…" />
+          <div class="timer-chip" id="practice-timer" title="单题计时器：90秒提示，120秒止损！">
+            <span>⏱</span>
+            <span id="timer-display">00:00</span>
+            <button class="timer-btn" id="btn-timer-reset" title="重置计时">↺</button>
+          </div>
+        </div>
+        <div class="list-meta" id="bank-meta"></div>
+        <div id="bank-list" class="question-list"></div>
+        <div class="pagination" id="bank-pagination"></div>
+      </section>
+
+      <!-- Tab 4: 错题集 -->
+      <section class="tab-panel" id="tab-wrong">
+        <div class="toolbar">
+          <div class="pill-group" id="wrong-status-pills">
+            <button class="pill active" data-status="due">今日到期</button>
+            <button class="pill" data-status="active">待强化</button>
+            <button class="pill" data-status="reviewing">复习中</button>
+            <button class="pill" data-status="mastered">已掌握</button>
+            <button class="pill" data-status="all">全部</button>
+          </div>
+          <div class="toolbar-right">
+            <select id="wrong-module-filter" class="select">
+              <option value="">全部模块</option>
+            </select>
+            <select id="wrong-tag-filter" class="select">
+              <option value="">全部错因</option>
+            </select>
+            <input type="search" id="wrong-search" class="input" placeholder="搜索题干/笔记…" />
+            <a class="btn btn-outline btn-sm" href="/api/wrong/export" download>导出 MD</a>
+          </div>
+        </div>
+        <div class="list-meta" id="wrong-meta"></div>
+        <div id="wrong-list" class="question-list"></div>
+        <div class="pagination" id="wrong-pagination"></div>
+      </section>
+
+      <!-- Tab 5: 复盘中心 -->
+      <section class="tab-panel" id="tab-reviews">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>单卷自动复盘分析</h2>
+              <p class="muted">自动检测模块塌方、错因分布与蒙题偏向（如连续蒙同一字母）</p>
+            </div>
+            <div class="btn-group">
+              <select id="review-paper-select" class="select wide"></select>
+              <button class="btn btn-outline btn-sm" id="btn-gen-paper-review">生成复盘文档</button>
+              <button class="btn btn-primary btn-sm" id="btn-gen-paper-agent">派给 Agent 深化</button>
+            </div>
+          </div>
+          <div id="paper-analytics"></div>
+        </div>
+
+        <div class="grid-2 reviews-split">
+          <div class="card">
+            <div class="card-head">
+              <h2>复盘档案库</h2>
+              <a class="btn btn-outline btn-xs" href="/imported/review-2026b-zhejiang.html" target="_blank">打开 2026 浙江 B 原版报告 ↗</a>
+            </div>
+            <div id="review-archive-list" class="archive-list"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h2 id="review-viewer-title">点击左侧查看复盘详情</h2>
+              <span class="muted small" id="review-viewer-meta"></span>
+            </div>
+            <div id="review-viewer-body" class="md-view">
+              <p class="muted">选择任意复盘报告即可阅读，也可点击上方按钮立即生成新的试卷复盘。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 通用弹窗：图片预览 -->
+  <div id="modal-image" class="modal hidden" onclick="if(event.target===this) closeModal('modal-image')">
+    <div class="modal-box modal-wide">
+      <div class="modal-head">
+        <h3 id="modal-image-title">原题 PDF 预览</h3>
+        <button class="btn btn-ghost btn-xs" onclick="closeModal('modal-image')">关闭 ✕</button>
+      </div>
+      <div class="modal-body center">
+        <img id="modal-image-src" alt="原题预览" />
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：百化分速算小测 -->
+  <div id="modal-drill" class="modal hidden" onclick="if(event.target===this) closeModal('modal-drill')">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>⚡ 百化分速算热身</h3>
+        <button class="btn btn-ghost btn-xs" onclick="closeModal('modal-drill')">关闭 ✕</button>
+      </div>
+      <div class="modal-body" id="drill-body"></div>
+    </div>
+  </div>
+
+  <!-- 弹窗：新增公式 -->
+  <div id="modal-formula" class="modal hidden" onclick="if(event.target===this) closeModal('modal-formula')">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>新增自定义公式 / 口诀</h3>
+        <button class="btn btn-ghost btn-xs" onclick="closeModal('modal-formula')">关闭 ✕</button>
+      </div>
+      <div class="modal-body form-stack">
+        <label>模块
+          <select id="nf-module" class="select full-w"></select>
+        </label>
+        <label>分类
+          <input id="nf-category" class="input full-w" placeholder="例如：易混成语 / 工程变形" />
+        </label>
+        <label>标题
+          <input id="nf-title" class="input full-w" placeholder="简洁标题" />
+        </label>
+        <label>核心公式 / 规则
+          <textarea id="nf-expr" class="textarea full-w" rows="3" placeholder="写出可直接套用的公式或规则"></textarea>
+        </label>
+        <label>速记口诀
+          <input id="nf-mnemonic" class="input full-w" placeholder="一句话记住它" />
+        </label>
+        <label>常见陷阱
+          <input id="nf-pitfalls" class="input full-w" placeholder="你容易掉的坑" />
+        </label>
+        <button class="btn btn-primary full-w" id="btn-save-formula">保存公式</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：导入粉笔 PDF -->
+  <div id="modal-import" class="modal hidden" onclick="if(event.target===this) closeModal('modal-import')">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>导入新的粉笔导出 PDF</h3>
+        <button class="btn btn-ghost btn-xs" onclick="closeModal('modal-import')">关闭 ✕</button>
+      </div>
+      <div class="modal-body form-stack">
+        <p class="muted">支持粉笔生成的真题/模考 PDF（自动识别正确答案、你的答案并写入错题集），也支持粉笔收藏下载 PDF。</p>
+        <input type="file" id="import-pdf-input" accept="application/pdf,.pdf" class="file-input" />
+        <button class="btn btn-primary full-w" id="btn-do-import">开始解析导入</button>
+        <div id="import-result" class="import-result hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
