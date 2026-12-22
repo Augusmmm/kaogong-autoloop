@@ -22,6 +22,15 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from backend.auth import (  # noqa: E402
+    SESSION_COOKIE,
+    SESSION_TTL,
+    ensure_auth_config,
+    is_local_direct_request,
+    make_session_token,
+    verify_password,
+    verify_session_cookie,
+)
 from backend.autoloop_client import emit_event, get_hub_status, trigger_rule  # noqa: E402
 from backend.db import (  # noqa: E402
     ERROR_TAGS,
@@ -269,6 +278,19 @@ class KaogongHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
 
+    def _is_authenticated(self) -> bool:
+        if is_local_direct_request(self.headers):
+            return True
+        return verify_session_cookie(self.headers.get("Cookie"))
+
+    def _client_key(self) -> str:
+        return self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For") or self.client_address[0]
+
+    def _redirect(self, location: str) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.end_headers()
+
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -277,11 +299,29 @@ class KaogongHandler(BaseHTTPRequestHandler):
         def q1(k: str, default: str = "") -> str:
             return qs.get(k, [default])[0]
 
+        # 公开登录资源
+        if path == "/login":
+            return self._send_file(FRONTEND_DIR / "login.html", "text/html")
+        if path == "/manifest.json":
+            return self._send_file(FRONTEND_DIR / "manifest.json", "application/manifest+json")
+        if path == "/static/icon.svg":
+            return self._send_file(FRONTEND_DIR / "icon.svg", "image/svg+xml")
+        if path == "/logout":
+            self.send_response(302)
+            self.send_header("Set-Cookie", f"{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+            self.send_header("Location", "/login")
+            self.end_headers()
+            return
+
+        # 其余所有页面/API/图片均受口令保护
+        if not self._is_authenticated():
+            if path.startswith("/api/"):
+                return self._send_json({"error": "未登录，请先访问 /login 登录"}, 401)
+            return self._redirect("/login")
+
         # 静态资源
         if path == "/" or path == "/index.html":
             return self._send_file(FRONTEND_DIR / "index.html", "text/html")
-        if path == "/manifest.json":
-            return self._send_file(FRONTEND_DIR / "manifest.json", "application/manifest+json")
         if path.startswith("/static/"):
             rel = path[len("/static/") :]
             safe = (FRONTEND_DIR / rel).resolve()
@@ -532,6 +572,28 @@ class KaogongHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         body = self._read_json() if self.headers.get("Content-Length") else {}
+
+        if path == "/api/login":
+            ok, msg = verify_password(str(body.get("password") or ""), self._client_key())
+            if not ok:
+                return self._send_json({"error": msg}, 401)
+            token = make_session_token()
+            is_https = (self.headers.get("X-Forwarded-Proto") or "").lower() == "https" or bool(self.headers.get("CF-Visitor"))
+            cookie = f"{SESSION_COOKIE}={token}; Path=/; Max-Age={SESSION_TTL}; HttpOnly; SameSite=Lax"
+            if is_https:
+                cookie += "; Secure"
+            resp = json.dumps({"ok": True}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Set-Cookie", cookie)
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        if not self._is_authenticated():
+            return self._send_json({"error": "未登录，请先访问 /login 登录"}, 401)
+
         conn = connect_db()
         try:
             # 作答提交（练习模式）
@@ -745,7 +807,8 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8788)
     args = parser.parse_args()
 
-    # 启动时顺带同步一次摘要与复盘文档
+    # 启动时确保认证配置就绪，并同步一次摘要与复盘文档
+    ensure_auth_config()
     conn = connect_db()
     sync_markdown_reviews(conn)
     conn.close()
