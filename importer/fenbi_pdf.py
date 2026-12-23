@@ -242,9 +242,10 @@ def parse_options_and_stem(lines: list[str]) -> tuple[str, dict[str, str]]:
 
     stem = "\n".join(stem_lines).strip()
     stem = re.sub(
-        r"^(本部分包括[^。]+。?\s*)?(请根据题目要求，?在四个选项中\s*选出一个最恰当的答案[。.]?\s*)",
+        r"^本部分包括.*?选出一个最恰当的答案[。.]?\s*",
         "",
         stem,
+        flags=re.S,
     ).strip()
     stem = re.sub(r"^每道题给出[^。]+。\s*", "", stem).strip()
     return stem, options

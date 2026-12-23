@@ -168,11 +168,12 @@ def compute_paper_analytics(conn, paper_id: int) -> dict[str, Any]:
             }
         )
 
+    total_q_max = max((int(r["q_num"]) for r in rows), default=0)
     segments = []
     for idx in sorted(seg_agg):
         s = seg_agg[idx]
         start = idx * 25 + 1
-        end = (idx + 1) * 25
+        end = min((idx + 1) * 25, total_q_max) if total_q_max else (idx + 1) * 25
         segments.append(
             {
                 "label": f"{start}-{end}题",
@@ -586,7 +587,7 @@ class KaogongHandler(BaseHTTPRequestHandler):
                 ).fetchone()[0]
                 rows = conn.execute(
                     f"""
-                    SELECT w.*, q.q_num, q.module, q.stem, q.options_json, q.correct_answer,
+                    SELECT w.*, q.q_num, q.module, q.material, q.stem, q.options_json, q.correct_answer,
                            q.image_path, q.has_visual, q.page_num, q.explanation, q.is_starred,
                            p.short_title AS paper_title, p.title AS paper_full_title,
                            f.title AS formula_title, f.expression AS formula_expr,

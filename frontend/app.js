@@ -363,6 +363,12 @@ async function loadWrong() {
   STATE.wrong.total = data.total;
   STATE.wrong.items = data.items || [];
   if (data.error_tree) STATE.errorTree = data.error_tree;
+  if (!STATE.formulas.length) {
+    try {
+      const fd = await api('/api/formulas');
+      STATE.formulas = fd.formulas || [];
+    } catch (_) {}
+  }
   if (STATE.wrong.focusIdx >= STATE.wrong.items.length) STATE.wrong.focusIdx = 0;
   STATE.wrong.qStartAt = Date.now();
 
@@ -416,10 +422,35 @@ function buildTagOptionsHtml(selectedTag) {
   ).join('');
 }
 
+function buildFormulaOptionsHtml(selectedSlug, moduleHint) {
+  const list = STATE.formulas || [];
+  const primary = list.filter((f) => f.module === moduleHint);
+  const rest = list.filter((f) => f.module !== moduleHint);
+  const renderOpts = (arr) => arr.map((f) =>
+    `<option value="${esc(f.slug)}" ${f.slug === selectedSlug ? 'selected' : ''}>${esc(f.title)}</option>`
+  ).join('');
+  return `<option value="">未关联卡片</option>` +
+    (primary.length ? `<optgroup label="${esc(moduleHint || '本模块')}">${renderOpts(primary)}</optgroup>` : '') +
+    (rest.length ? `<optgroup label="其他模块">${renderOpts(rest)}</optgroup>` : '');
+}
+
+function renderMaterialBlock(q, labelPrefix) {
+  if (!q.material || !String(q.material).startsWith('/images/')) return '';
+  return `
+    <div class="mat-bar">
+      <button class="btn btn-outline btn-xs" data-toggle-mat="${esc(q.id)}">查看本组资料分析材料</button>
+      <button class="btn btn-ghost btn-xs" data-zoom-src="${esc(q.material)}" data-zoom-title="${esc(labelPrefix)} 资料材料">放大原图</button>
+    </div>
+    <div class="mat-preview hidden" id="mat-${esc(q.id)}">
+      <img src="${esc(q.material)}" loading="lazy" data-zoom-src="${esc(q.material)}" data-zoom-title="${esc(labelPrefix)} 资料材料" />
+    </div>
+  `;
+}
+
 function renderWrongCard(w, focused) {
   const opts = w.options || {};
   const optHtml = ['A', 'B', 'C', 'D'].filter((k) => opts[k] !== undefined).map((k) => `
-    <button class="opt-btn" data-w-opt="${k}" data-wid="${w.id}" data-correct="${esc(w.correct_answer)}">
+    <button class="opt-btn" data-w-opt="${k}" data-wid="${w.id}" data-qid="${w.question_id}" data-correct="${esc(w.correct_answer)}">
       <span class="opt-key">${k}.</span>
       <span>${esc(opts[k] || '（见原题图）')}</span>
     </button>
@@ -442,6 +473,7 @@ function renderWrongCard(w, focused) {
         </div>
       </div>
 
+      ${renderMaterialBlock({ id: 'w' + w.id, material: w.material }, `${w.paper_title} #${w.q_num}`)}
       <div class="q-stem">${esc(w.stem)}</div>
       ${w.image_path ? `<div class="q-visual"><img src="${esc(w.image_path)}" loading="lazy" data-zoom-src="${esc(w.image_path)}" data-zoom-title="${esc(w.paper_title)} #${w.q_num}" /></div>` : ''}
       <div class="q-options">${optHtml}</div>
@@ -458,12 +490,14 @@ function renderWrongCard(w, focused) {
 
       <div class="wrong-controls">
         <div class="wc-row">
-          <span class="muted small">错因归类：</span>
+          <span class="muted small">错因：</span>
           <select class="select" data-wtag-id="${w.id}">${buildTagOptionsHtml(w.error_tag)}</select>
-          <input class="input" style="flex:1;min-width:190px" value="${esc(w.trigger_rule || '')}" data-wtrigger-id="${w.id}" placeholder="下次看到___，就___（触发口诀）" />
+          <span class="muted small">关联卡片：</span>
+          <select class="select" style="max-width:220px" data-wformula-id="${w.id}">${buildFormulaOptionsHtml(w.formula_slug, w.module)}</select>
         </div>
         <div class="wc-row">
-          <input class="input" style="flex:1;min-width:220px" value="${esc(w.user_note || '')}" data-wnote-id="${w.id}" placeholder="补充笔记 / 坑点（失焦自动保存）…" />
+          <input class="input" style="flex:1;min-width:190px" value="${esc(w.trigger_rule || '')}" data-wtrigger-id="${w.id}" placeholder="下次看到___，就___（触发口诀）" />
+          <input class="input" style="flex:1;min-width:190px" value="${esc(w.user_note || '')}" data-wnote-id="${w.id}" placeholder="补充笔记 / 坑点（失焦保存）…" />
         </div>
         <div class="wc-row">
           <span class="muted small">回顾自评：</span>
@@ -548,6 +582,7 @@ async function loadBank() {
             ${!q.wrong_id ? `<button class="btn btn-outline btn-xs" data-add-wrong="${q.id}">+ 收入错题归档</button>` : ''}
           </div>
         </div>
+        ${renderMaterialBlock({ id: 'b' + q.id, material: q.material }, `${q.paper_title} #${q.q_num}`)}
         <div class="q-stem">${esc(q.stem)}</div>
         ${q.image_path ? `<div class="q-visual"><img src="${esc(q.image_path)}" loading="lazy" data-zoom-src="${esc(q.image_path)}" data-zoom-title="${esc(q.paper_title)} #${q.q_num}" /></div>` : ''}
         <div class="q-options">${optHtml}</div>
@@ -836,9 +871,20 @@ function bindDelegation() {
       return;
     }
 
+    const toggleMat = t.closest('[data-toggle-mat]');
+    if (toggleMat) {
+      const box = $('#mat-' + toggleMat.dataset.toggleMat);
+      if (box) {
+        const hidden = box.classList.toggle('hidden');
+        toggleMat.textContent = hidden ? '查看本组资料分析材料' : '收起资料分析材料';
+      }
+      return;
+    }
+
     const wOpt = t.closest('[data-w-opt]');
     if (wOpt) {
       const wid = Number(wOpt.dataset.wid);
+      const qid = Number(wOpt.dataset.qid);
       const chosen = wOpt.dataset.wOpt;
       const correct = wOpt.dataset.correct;
       const card = $('#wcard-' + wid);
@@ -848,6 +894,12 @@ function bindDelegation() {
         if (b.dataset.wOpt === chosen && chosen !== correct) b.classList.add('chosen-wrong');
       });
       $('#wans-' + wid)?.classList.remove('hidden');
+      if (qid) {
+        api(`/api/questions/${qid}/attempt`, {
+          method: 'POST',
+          body: JSON.stringify({ user_answer: chosen, duration_sec: STATE.wrong.focusMode ? elapsedSec() : 0, mode: 'wrong_retry' }),
+        }).catch(() => {});
+      }
       return;
     }
 
@@ -897,6 +949,9 @@ function bindDelegation() {
     const t = e.target;
     if (t.matches('[data-wtag-id]')) {
       updateWrong(Number(t.dataset.wtagId), { error_tag: t.value });
+    }
+    if (t.matches('[data-wformula-id]')) {
+      updateWrong(Number(t.dataset.wformulaId), { formula_slug: t.value });
     }
   });
 
@@ -1016,6 +1071,7 @@ function init() {
   $('#btn-focus-untagged').onclick = () => jumpWrong({ status: 'untagged' });
   $('#btn-add-formula').onclick = () => openModal('modal-formula');
   $('#btn-open-import').onclick = () => openModal('modal-import');
+  if ($('#btn-open-import-bank')) $('#btn-open-import-bank').onclick = () => openModal('modal-import');
 
   $('#btn-save-formula').onclick = async () => {
     try {

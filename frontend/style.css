@@ -614,7 +614,22 @@ body {
 }
 
 .dist-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; }
-.seg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px; margin-top: 8px; }
+.seg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); gap: 8px; margin-top: 8px; }
+.mat-bar {
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mat-preview img {
+  max-width: 100%;
+  max-height: 440px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: zoom-in;
+  margin-bottom: 10px;
+}
 .dist-cell { background: var(--surface-alt); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; text-align: center; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
 .pagination { display: flex; justify-content: center; gap: 10px; align-items: center; margin-top: 18px; }
