@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""「公考闭环」本地 HTTP 服务器（Python 3 标准库，零额外依赖）。
-
-启动：python3 backend/server.py [--port 8788]
-"""
+"""「公考闭环」本地 HTTP 服务器（浙江省考 A 类 · 复盘与知识点整理台）。"""
 
 from __future__ import annotations
 
@@ -35,16 +32,21 @@ from backend.auth import (  # noqa: E402
 from backend.autoloop_client import emit_event, get_hub_status, trigger_rule  # noqa: E402
 from backend.db import (  # noqa: E402
     ERROR_TAGS,
-    MODULES,
+    ERROR_TREE,
+    MODULE_ROI_META,
     MODULE_TARGETS,
+    MODULES,
+    XINGCE_MODULES,
     connect_db,
     get_dashboard_data,
     now_iso,
+    resolve_error_category,
     row_to_question,
     sm2_next,
     today_str,
     upsert_wrong_question,
 )
+from scripts.backup_db import backup_db  # noqa: E402
 from scripts.export_summary import main as export_summary_main  # noqa: E402
 
 FRONTEND_DIR = ROOT / "frontend"
@@ -53,9 +55,16 @@ IMPORTS_DIR = ROOT / "data" / "imports"
 REVIEWS_DIR = ROOT / "knowledge" / "reviews"
 DAILY_DIR = ROOT / "knowledge" / "daily"
 
+PUBLIC_STATIC_FILES = {
+    "/static/icon.svg": ("icon.svg", "image/svg+xml"),
+    "/static/icon-180.png": ("icon-180.png", "image/png"),
+    "/static/icon-192.png": ("icon-192.png", "image/png"),
+    "/static/icon-512.png": ("icon-512.png", "image/png"),
+    "/static/icon-512-maskable.png": ("icon-512-maskable.png", "image/png"),
+}
+
 
 def sync_markdown_reviews(conn) -> None:
-    """将 knowledge/reviews 和 knowledge/daily 下 Agent 生成的 Markdown 自动同步到数据库列表。"""
     for folder, rtype in ((REVIEWS_DIR, "agent"), (DAILY_DIR, "daily")):
         if not folder.exists():
             continue
@@ -85,7 +94,7 @@ def compute_paper_analytics(conn, paper_id: int) -> dict[str, Any]:
     rows = conn.execute(
         """
         SELECT q.id, q.q_num, q.module, q.correct_answer, q.fenbi_user_answer, q.fenbi_is_correct,
-               w.error_tag
+               w.error_category, w.error_tag
         FROM questions q
         LEFT JOIN wrong_questions w ON w.question_id = q.id
         WHERE q.paper_id = ?
@@ -100,6 +109,10 @@ def compute_paper_analytics(conn, paper_id: int) -> dict[str, Any]:
     sl_user_dist: Counter[str] = Counter()
     sl_correct_dist: Counter[str] = Counter()
     err_tags: Counter[str] = Counter()
+    err_cats: Counter[str] = Counter()
+
+    # 按题号每 25 题分段（排查卷子后段疲劳塌方）
+    seg_agg: dict[int, dict[str, int]] = {}
 
     for r in rows:
         m = r["module"]
@@ -120,24 +133,62 @@ def compute_paper_analytics(conn, paper_id: int) -> dict[str, Any]:
                 sl_correct_dist[ca] += 1
         if r["fenbi_is_correct"] is not None:
             entry["answered"] += 1
+            seg_idx = (int(r["q_num"]) - 1) // 25
+            seg = seg_agg.setdefault(seg_idx, {"ans": 0, "ok": 0})
+            seg["ans"] += 1
             if r["fenbi_is_correct"] == 1:
                 entry["correct"] += 1
+                seg["ok"] += 1
             else:
                 entry["wrong"] += 1
                 entry["wrong_nums"].append(r["q_num"])
                 if r["error_tag"]:
                     err_tags[r["error_tag"]] += 1
+                if r["error_category"]:
+                    err_cats[r["error_category"]] += 1
 
     modules_out = []
-    for m in MODULES:
+    for m in XINGCE_MODULES:
         if m not in mod_agg:
             continue
         e = mod_agg[m]
         acc = round(e["correct"] * 100.0 / e["answered"], 1) if e["answered"] else 0.0
         target = MODULE_TARGETS.get(m, 75.0)
-        modules_out.append({**e, "accuracy": acc, "target": target, "gap": round(acc - target, 1)})
+        meta = MODULE_ROI_META.get(m, {"avg_q": 20.0, "cost_weight": 1.2})
+        gain_q = round(max(0.0, (target - acc) / 100.0 * meta["avg_q"]), 1) if e["answered"] else 0.0
+        roi = round(gain_q / meta["cost_weight"], 2) if e["answered"] else 0.0
+        modules_out.append(
+            {
+                **e,
+                "accuracy": acc,
+                "target": target,
+                "gap": round(acc - target, 1),
+                "gain_questions": gain_q,
+                "roi_score": roi,
+            }
+        )
 
-    # 蒙题偏向警报：某一模块中 ≥60% 都选同一个字母且题量≥8
+    segments = []
+    for idx in sorted(seg_agg):
+        s = seg_agg[idx]
+        start = idx * 25 + 1
+        end = (idx + 1) * 25
+        segments.append(
+            {
+                "label": f"{start}-{end}题",
+                "answered": s["ans"],
+                "correct": s["ok"],
+                "accuracy": round(s["ok"] * 100.0 / s["ans"], 1) if s["ans"] else 0.0,
+            }
+        )
+
+    # 折算浙江行测百分制估算区间（仅参考）
+    total_ans = int(paper["answered_count"] or 0)
+    total_ok = int(paper["correct_count"] or 0)
+    raw_pct = round(total_ok * 100.0 / total_ans, 1) if total_ans else 0.0
+    est_low = round(max(0.0, raw_pct - 2.5), 1)
+    est_high = round(min(100.0, raw_pct + 2.5), 1)
+
     guess_alerts = []
     if sum(sl_user_dist.values()) >= 8:
         top_opt, top_cnt = sl_user_dist.most_common(1)[0]
@@ -145,16 +196,20 @@ def compute_paper_analytics(conn, paper_id: int) -> dict[str, Any]:
         if top_cnt / total_sl >= 0.55:
             guess_alerts.append(
                 f"数量关系 {total_sl} 题中有 {top_cnt} 题选了 {top_opt}（{top_cnt*100/total_sl:.0f}%），"
-                f"疑似严重挤占时间后集中蒙题！建议执行「挑 8 题稳做 + 均匀蒙剩余题」。"
+                f"疑似严重挤占时间后集中蒙题。建议按 A 类 120 分钟配时守住单题止损线。"
             )
 
     return {
         "paper": dict(paper),
         "modules": modules_out,
+        "roi_ranked": sorted(modules_out, key=lambda x: x["roi_score"], reverse=True)[:3],
+        "segments": segments,
+        "estimate_score": {"raw_pct": raw_pct, "low": est_low, "high": est_high},
         "correct_dist": dict(sorted(ans_dist.items())),
         "user_dist": dict(sorted(user_dist.items())),
         "quant_user_dist": dict(sorted(sl_user_dist.items())),
         "quant_correct_dist": dict(sorted(sl_correct_dist.items())),
+        "error_categories": [{"category": k, "count": v} for k, v in err_cats.most_common()],
         "error_tags": [{"tag": k, "count": v} for k, v in err_tags.most_common()],
         "guess_alerts": guess_alerts,
     }
@@ -169,32 +224,36 @@ def generate_markdown_review(conn, paper_id: int | None = None) -> tuple[Path, s
             raise ValueError(data["error"])
         p = data["paper"]
         fname = f"review-paper-{paper_id}-{stamp}.md"
-        acc = (p["correct_count"] * 100 / p["answered_count"]) if p["answered_count"] else 0
+        acc = data["estimate_score"]["raw_pct"]
         lines = [
             f"# 试卷复盘：{p['title']}",
             "",
-            f"> 生成时间：{now_iso()} ｜ 正确率：{p['correct_count']}/{p['answered_count']}（{acc:.1f}%）",
+            f"> 生成时间：{now_iso()} ｜ 正确率：{p['correct_count']}/{p['answered_count']}（{acc:.1f}%）｜ 估分区间：{data['estimate_score']['low']}–{data['estimate_score']['high']}",
             "",
             "## 复盘结论",
-            f"- 本卷共 {p['question_count']} 题，已作答 {p['answered_count']} 题，答对 {p['correct_count']} 题（**{acc:.1f}%**）。",
+            f"- 本卷共 {p['question_count']} 题，答对 {p['correct_count']} 题（**{acc:.1f}%**）。",
+            "- 按 **提分性价比（ROI）** 排序，最值得优先补强的模块："
+            + "、".join(f"**{m['module']}**（约可追回 {m['gain_questions']} 题）" for m in data["roi_ranked"]),
         ]
         for alert in data["guess_alerts"]:
             lines.append(f"- **节奏警报**：{alert}")
-        lines.extend(["", "| 模块 | 正确/作答 | 正确率 | 目标线 | 差距 | 错题号 |", "|---|---|---|---|---|---|"])
+        lines.extend(["", "| 模块 | 正确/作答 | 正确率 | 目标 | 差距 | ROI | 错题号 |", "|---|---|---|---|---|---|---|"])
         for m in data["modules"]:
             nums = ",".join(str(x) for x in m["wrong_nums"][:12]) + ("…" if len(m["wrong_nums"]) > 12 else "")
             lines.append(
-                f"| {m['module']} | {m['correct']}/{m['answered']} | {m['accuracy']}% | {m['target']}% | {m['gap']:+.1f}% | {nums or '-'} |"
+                f"| {m['module']} | {m['correct']}/{m['answered']} | {m['accuracy']}% | {m['target']}% | {m['gap']:+.1f}% | {m['roi_score']} | {nums or '-'} |"
             )
         lines.extend(["", "## 错题归因"])
-        for t in data["error_tags"]:
-            lines.append(f"- **{t['tag']}**：{t['count']} 题")
-        weak_mods = sorted(data["modules"], key=lambda x: x["gap"])[:2]
+        for c in data["error_categories"]:
+            lines.append(f"- 一级「**{c['category']}**」：{c['count']} 题")
+        for t in data["error_tags"][:8]:
+            lines.append(f"  - 二级 `{t['tag']}`：{t['count']} 题")
+        top_mods = [m["module"] for m in data["roi_ranked"][:2]]
         lines.extend(["", "## 关联公式"])
-        for wm in weak_mods:
+        for wm in top_mods:
             fs = conn.execute(
                 "SELECT slug, title, mnemonic FROM formulas WHERE module=? ORDER BY priority DESC LIMIT 2",
-                (wm["module"],),
+                (wm,),
             ).fetchall()
             for f in fs:
                 lines.append(f"- `{f['slug']}` **{f['title']}**：{f['mnemonic']}")
@@ -202,9 +261,9 @@ def generate_markdown_review(conn, paper_id: int | None = None) -> tuple[Path, s
             [
                 "",
                 "## 下一步动作",
-                f"1. 优先攻克差距最大的 **{weak_mods[0]['module']}**，完成到期错题 SM-2 复习。",
-                "2. 资料分析单篇限时 ≤7 分钟，动笔前先写定义式并检查整体口径。",
-                "3. 数量关系严格执行 2 分钟止损纪律，挑 8 道套路题 + 均匀蒙剩余题。",
+                f"1. 结合粉笔近期错题，优先把 **{top_mods[0]}** 模块「待归因」项补齐两级错因与「下次看到___就___」触发句。",
+                "2. 将高频错题对应的知识点/公式卡背熟，在知识库标记掌握度。",
+                "3. 下次在粉笔刷整卷后，导出 PDF 上传到「复盘中心」做前后对比。",
             ]
         )
     else:
@@ -212,30 +271,33 @@ def generate_markdown_review(conn, paper_id: int | None = None) -> tuple[Path, s
         ov = dash["overview"]
         fname = f"review-snapshot-{stamp}.md"
         lines = [
-            f"# 考公阶段复盘快照（{today_str()}）",
+            f"# 浙江省考 A 类复盘快照（{today_str()}）",
             "",
-            f"> 题库：{ov['total_questions']} 题 ｜ 历史正确率：{ov['history_accuracy']}% ｜ 待复习错题：{ov['wrong_due']} 题",
+            f"> 题库：{ov['total_questions']} 题 ｜ 历史正确率：{ov['history_accuracy']}% ｜ 待归因错题：{ov['wrong_untagged']} 题",
             "",
             "## 复盘结论",
-            f"- 当前最薄弱模块为 **{ov['focus_module']}**；累计未掌握错题 {ov['wrong_active']} 道，今日到期 {ov['wrong_due']} 道。",
-            f"- 公式库已掌握 {ov['formula_mastered']}/{ov['formula_total']} 张。",
+            f"- 按 **性价比（ROI）** 最值得优先复盘的是 **{ov['focus_module']}**。",
+            f"- 错题归档中未掌握 {ov['wrong_active']} 道（待归因 {ov['wrong_untagged']} 道，已写复盘笔记 {ov['wrong_with_note']} 道）。",
+            f"- 知识点与公式库已掌握 {ov['formula_mastered']}/{ov['formula_total']} 张。",
             "",
             "## 错题归因",
         ]
+        for c in dash["error_cat_stats"]:
+            lines.append(f"- 一级「**{c['category']}**」：{c['count']} 题")
         for t in dash["error_tag_stats"][:6]:
-            lines.append(f"- **{t['tag']}**：{t['count']} 题")
+            lines.append(f"  - 二级 `{t['tag']}`：{t['count']} 题")
         lines.extend(["", "## 关联公式"])
         for f in conn.execute(
-            "SELECT slug, title, mnemonic FROM formulas WHERE mastery != 'mastered' ORDER BY priority DESC LIMIT 4"
+            "SELECT slug, title, mnemonic FROM formulas WHERE mastery != 'mastered' ORDER BY priority DESC LIMIT 5"
         ).fetchall():
             lines.append(f"- `{f['slug']}` **{f['title']}**：{f['mnemonic']}")
         lines.extend(
             [
                 "",
                 "## 下一步动作",
-                "1. 先清掉今日到期错题前 10 题（强制先选错误归因再看答案）。",
-                "2. 背诵 3 张高优未掌握公式卡，并做 10 道百化分速算热身。",
-                f"3. 针对 **{ov['focus_module']}** 做 15 分钟限时专项训练（单题 2 分钟止损）。",
+                f"1. 优先把 **{ov['focus_module']}** 的待归因错题补齐二级错因和触发口诀。",
+                "2. 回顾「知识点与公式库」中浙江省情、行政复议法与资料分析术语卡片。",
+                "3. 下次粉笔模考后重新导出 PDF 并对比各模块 ROI 变化。",
             ]
         )
 
@@ -258,7 +320,7 @@ class KaogongHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_file(self, path: Path, content_type: str | None = None) -> None:
+    def _send_file(self, path: Path, content_type: str | None = None, cache_control: str | None = None) -> None:
         if not path.is_file():
             self._send_json({"error": "Not found"}, 404)
             return
@@ -269,6 +331,8 @@ class KaogongHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        if cache_control:
+            self.send_header("Cache-Control", cache_control)
         self.end_headers()
         self.wfile.write(data)
 
@@ -302,13 +366,16 @@ class KaogongHandler(BaseHTTPRequestHandler):
         def q1(k: str, default: str = "") -> str:
             return qs.get(k, [default])[0]
 
-        # 公开登录资源
+        # 公开 PWA / 登录资源
         if path == "/login":
             return self._send_file(FRONTEND_DIR / "login.html", "text/html")
         if path == "/manifest.json":
-            return self._send_file(FRONTEND_DIR / "manifest.json", "application/manifest+json")
-        if path == "/static/icon.svg":
-            return self._send_file(FRONTEND_DIR / "icon.svg", "image/svg+xml")
+            return self._send_file(FRONTEND_DIR / "manifest.json", "application/manifest+json", "no-cache")
+        if path == "/sw.js":
+            return self._send_file(FRONTEND_DIR / "sw.js", "application/javascript", "no-cache, no-store, must-revalidate")
+        if path in PUBLIC_STATIC_FILES:
+            fname, ctype = PUBLIC_STATIC_FILES[path]
+            return self._send_file(FRONTEND_DIR / fname, ctype, "public, max-age=86400")
         if path == "/logout":
             self.send_response(302)
             self.send_header("Set-Cookie", f"{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
@@ -316,37 +383,35 @@ class KaogongHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
-        # 其余所有页面/API/图片均受口令保护
         if not self._is_authenticated():
             if path.startswith("/api/"):
-                return self._send_json({"error": "未登录，请先访问 /login 登录"}, 401)
+                return self._send_json({"error": "未登录，请先刷新页面重新验证"}, 401)
             return self._redirect("/login")
 
-        # 静态资源
         if path == "/" or path == "/index.html":
-            return self._send_file(FRONTEND_DIR / "index.html", "text/html")
+            return self._send_file(FRONTEND_DIR / "index.html", "text/html", "no-cache")
         if path.startswith("/static/"):
             rel = path[len("/static/") :]
             safe = (FRONTEND_DIR / rel).resolve()
             if str(safe).startswith(str(FRONTEND_DIR.resolve())):
-                return self._send_file(safe)
+                return self._send_file(safe, cache_control="no-cache")
             return self._send_json({"error": "Forbidden"}, 403)
         if path.startswith("/images/"):
             rel = path[len("/images/") :]
             safe = (IMG_DIR / rel).resolve()
             if str(safe).startswith(str(IMG_DIR.resolve())):
-                return self._send_file(safe, "image/png")
+                return self._send_file(safe, "image/png", "public, max-age=604800")
             return self._send_json({"error": "Forbidden"}, 403)
         if path == "/imported/review-2026b-zhejiang.html":
             return self._send_file(IMPORTS_DIR / "review-2026b-zhejiang.html", "text/html")
 
-        # API 路由
         conn = connect_db()
         try:
             if path == "/api/dashboard":
                 dash = get_dashboard_data(conn)
                 dash["error_tags"] = ERROR_TAGS
                 dash["modules"] = MODULES
+                dash["xingce_modules"] = XINGCE_MODULES
                 dash["autoloop"] = get_hub_status()
                 return self._send_json(dash)
 
@@ -391,7 +456,7 @@ class KaogongHandler(BaseHTTPRequestHandler):
                     where.append("w.formula_slug = ?")
                     params.append(q1("formula_slug"))
 
-                limit = min(100, max(1, int(q1("limit", "25"))))
+                limit = min(100, max(1, int(q1("limit", "20"))))
                 offset = max(0, int(q1("offset", "0")))
                 sql_where = " AND ".join(where)
                 total = conn.execute(
@@ -405,7 +470,8 @@ class KaogongHandler(BaseHTTPRequestHandler):
                 rows = conn.execute(
                     f"""
                     SELECT q.*, p.short_title AS paper_title, p.source_type AS paper_type,
-                           w.id AS wrong_id, w.error_tag, w.user_note, w.status AS wrong_status,
+                           w.id AS wrong_id, w.error_category, w.error_tag, w.user_note,
+                           w.trigger_rule, w.status AS wrong_status,
                            w.formula_slug, w.next_review_date, w.wrong_count
                     FROM questions q
                     JOIN papers p ON p.id = q.paper_id
@@ -454,10 +520,15 @@ class KaogongHandler(BaseHTTPRequestHandler):
                 if q1("mastery"):
                     where.append("f.mastery = ?")
                     params.append(q1("mastery"))
+                if q1("slug"):
+                    where.append("f.slug = ?")
+                    params.append(q1("slug"))
                 if q1("q"):
                     kw = f"%{q1('q')}%"
-                    where.append("(f.title LIKE ? OR f.expression LIKE ? OR f.mnemonic LIKE ? OR f.signal_words LIKE ?)")
-                    params.extend([kw, kw, kw, kw])
+                    where.append(
+                        "(f.title LIKE ? OR f.expression LIKE ? OR f.mnemonic LIKE ? OR f.signal_words LIKE ? OR f.category LIKE ?)"
+                    )
+                    params.extend([kw, kw, kw, kw, kw])
                 rows = conn.execute(
                     f"""
                     SELECT f.*,
@@ -473,16 +544,25 @@ class KaogongHandler(BaseHTTPRequestHandler):
             if path == "/api/wrong":
                 where = ["1=1"]
                 params = []
-                st = q1("status")
-                if st == "due":
+                st = q1("status", "all")
+                if st == "untagged":
+                    where.append("w.status != 'mastered' AND (w.error_tag = '待归因' OR w.error_category = '待归因')")
+                elif st == "high_freq":
+                    where.append("w.status != 'mastered' AND w.wrong_count >= 2")
+                elif st == "due":
                     where.append("w.status != 'mastered' AND w.next_review_date <= ?")
                     params.append(today_str())
+                elif st == "unmastered":
+                    where.append("w.status != 'mastered'")
                 elif st in ("active", "reviewing", "mastered"):
                     where.append("w.status = ?")
                     params.append(st)
                 if q1("module"):
                     where.append("q.module = ?")
                     params.append(q1("module"))
+                if q1("error_category"):
+                    where.append("w.error_category = ?")
+                    params.append(q1("error_category"))
                 if q1("error_tag"):
                     where.append("w.error_tag = ?")
                     params.append(q1("error_tag"))
@@ -491,9 +571,9 @@ class KaogongHandler(BaseHTTPRequestHandler):
                     params.append(q1("formula_slug"))
                 if q1("q"):
                     kw = f"%{q1('q')}%"
-                    where.append("(q.stem LIKE ? OR w.user_note LIKE ?)")
-                    params.extend([kw, kw])
-                limit = min(100, max(1, int(q1("limit", "30"))))
+                    where.append("(q.stem LIKE ? OR w.user_note LIKE ? OR w.trigger_rule LIKE ?)")
+                    params.extend([kw, kw, kw])
+                limit = min(100, max(1, int(q1("limit", "20"))))
                 offset = max(0, int(q1("offset", "0")))
                 sql_where = " AND ".join(where)
                 total = conn.execute(
@@ -507,20 +587,21 @@ class KaogongHandler(BaseHTTPRequestHandler):
                 rows = conn.execute(
                     f"""
                     SELECT w.*, q.q_num, q.module, q.stem, q.options_json, q.correct_answer,
-                           q.image_path, q.has_visual, q.page_num, q.explanation,
+                           q.image_path, q.has_visual, q.page_num, q.explanation, q.is_starred,
                            p.short_title AS paper_title, p.title AS paper_full_title,
-                           f.title AS formula_title, f.expression AS formula_expr, f.mnemonic AS formula_mnemonic
+                           f.title AS formula_title, f.expression AS formula_expr,
+                           f.mnemonic AS formula_mnemonic, f.pitfalls AS formula_pitfalls
                     FROM wrong_questions w
                     JOIN questions q ON q.id = w.question_id
                     JOIN papers p ON p.id = q.paper_id
                     LEFT JOIN formulas f ON f.slug = w.formula_slug
                     WHERE {sql_where}
                     ORDER BY
-                        CASE WHEN w.next_review_date <= ? AND w.status != 'mastered' THEN 0 ELSE 1 END,
+                        CASE WHEN w.error_tag = '待归因' THEN 0 ELSE 1 END,
                         w.wrong_count DESC, w.next_review_date ASC, w.id DESC
                     LIMIT ? OFFSET ?
                     """,
-                    [*params, today_str(), limit, offset],
+                    [*params, limit, offset],
                 ).fetchall()
                 items = []
                 for r in rows:
@@ -530,33 +611,42 @@ class KaogongHandler(BaseHTTPRequestHandler):
                     except Exception:
                         d["options"] = {}
                     items.append(d)
-                return self._send_json({"total": total, "items": items, "error_tags": ERROR_TAGS})
+                return self._send_json(
+                    {"total": total, "items": items, "error_tree": ERROR_TREE, "error_tags": ERROR_TAGS}
+                )
 
             if path == "/api/wrong/export":
                 rows = conn.execute(
                     """
                     SELECT q.module, q.q_num, q.stem, q.correct_answer, w.last_user_answer,
-                           w.error_tag, w.user_note, w.wrong_count, p.short_title
+                           w.error_category, w.error_tag, w.user_note, w.trigger_rule,
+                           w.wrong_count, p.short_title
                     FROM wrong_questions w
                     JOIN questions q ON q.id = w.question_id
                     JOIN papers p ON p.id = q.paper_id
                     WHERE w.status != 'mastered'
                     ORDER BY q.module, w.wrong_count DESC
-                    LIMIT 120
+                    LIMIT 250
                     """
                 ).fetchall()
-                out = ["# 考公错题集导出", "", f"> 导出时间：{now_iso()} ｜ 共 {len(rows)} 题", ""]
+                out = ["# 浙江省考 A 类错题归档导出", "", f"> 导出时间：{now_iso()} ｜ 共 {len(rows)} 题", ""]
                 for i, r in enumerate(rows, 1):
-                    out.append(f"### {i}. [{r['module']}] {r['short_title']} #{r['q_num']} · {r['error_tag']}")
+                    out.append(
+                        f"### {i}. [{r['module']}] {r['short_title']} #{r['q_num']} · {r['error_category']}/{r['error_tag']}"
+                    )
                     out.append(r["stem"].replace("\n", "\n> "))
-                    out.append(f"- 你的答案：{r['last_user_answer'] or '无'} ｜ 正确答案：**{r['correct_answer']}** ｜ 错 {r['wrong_count']} 次")
+                    out.append(
+                        f"- 你的答案：{r['last_user_answer'] or '无'} ｜ 正确答案：**{r['correct_answer']}** ｜ 错 {r['wrong_count']} 次"
+                    )
+                    if r["trigger_rule"]:
+                        out.append(f"- 触发口诀：{r['trigger_rule']}")
                     if r["user_note"]:
                         out.append(f"- 笔记：{r['user_note']}")
                     out.append("")
                 data = "\n".join(out).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/markdown; charset=utf-8")
-                self.send_header("Content-Disposition", 'attachment; filename="kaogong-wrong-questions.md"')
+                self.send_header("Content-Disposition", 'attachment; filename="kaogong-wrong-archive.md"')
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -595,11 +685,11 @@ class KaogongHandler(BaseHTTPRequestHandler):
             return
 
         if not self._is_authenticated():
-            return self._send_json({"error": "未登录，请先访问 /login 登录"}, 401)
+            return self._send_json({"error": "未登录，请先刷新页面重新验证"}, 401)
 
         conn = connect_db()
         try:
-            # 作答提交（练习模式）
+            # 作答/重做记录（主要服务于错题重做与粉笔库对照）
             m = re.match(r"^/api/questions/(\d+)/attempt$", path)
             if m:
                 qid = int(m.group(1))
@@ -608,7 +698,7 @@ class KaogongHandler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "题目不存在"}, 404)
                 user_ans = str(body.get("user_answer") or "").strip().upper()
                 duration = int(body.get("duration_sec") or 0)
-                manual_result = body.get("manual_correct")  # True/False for no-key collection questions
+                manual_result = body.get("manual_correct")
                 correct_ans = qrow["correct_answer"] or ""
                 if correct_ans and user_ans in ("A", "B", "C", "D"):
                     is_ok = 1 if user_ans == correct_ans else 0
@@ -622,26 +712,29 @@ class KaogongHandler(BaseHTTPRequestHandler):
                     INSERT INTO practice_attempts (question_id, user_answer, is_correct, duration_sec, mode, created_at)
                     VALUES (?, ?, ?, ?, ?, ?)
                     """,
-                    (qid, user_ans, is_ok, duration, str(body.get("mode") or "practice"), now_iso()),
+                    (qid, user_ans, is_ok, duration, str(body.get("mode") or "review"), now_iso()),
                 )
                 wrong_id = None
                 if is_ok == 0:
                     wrong_id = upsert_wrong_question(
-                        conn,
-                        qid,
-                        user_answer=user_ans,
-                        error_tag=body.get("error_tag"),
-                        due_today=True,
+                        conn, qid, user_answer=user_ans, error_tag=body.get("error_tag"), due_today=True
                     )
                 conn.commit()
                 return self._send_json(
-                    {
-                        "ok": True,
-                        "is_correct": is_ok,
-                        "correct_answer": correct_ans,
-                        "wrong_id": wrong_id,
-                    }
+                    {"ok": True, "is_correct": is_ok, "correct_answer": correct_ans, "wrong_id": wrong_id}
                 )
+
+            # 一键从粉笔库收入错题归档
+            if path == "/api/wrong/add":
+                qid = int(body.get("question_id") or 0)
+                qrow = conn.execute("SELECT id, module FROM questions WHERE id = ?", (qid,)).fetchone()
+                if not qrow:
+                    return self._send_json({"error": "题目不存在"}, 404)
+                wid = upsert_wrong_question(
+                    conn, qid, user_answer=str(body.get("user_answer") or ""), error_tag=body.get("error_tag")
+                )
+                conn.commit()
+                return self._send_json({"ok": True, "wrong_id": wid})
 
             m = re.match(r"^/api/questions/(\d+)/star$", path)
             if m:
@@ -654,7 +747,7 @@ class KaogongHandler(BaseHTTPRequestHandler):
                 conn.commit()
                 return self._send_json({"ok": True, "is_starred": new_val})
 
-            # 错题 SM-2 复习打分
+            # 改良 SM-2 复习打分 + 关联知识点掌握度联动
             m = re.match(r"^/api/wrong/(\d+)/review$", path)
             if m:
                 wid = int(m.group(1))
@@ -662,22 +755,47 @@ class KaogongHandler(BaseHTTPRequestHandler):
                 if not row:
                     return self._send_json({"error": "错题不存在"}, 404)
                 quality = int(body.get("quality", 3))
-                ef, interval, reps, next_date, status = sm2_next(
-                    row["ease_factor"], row["interval_days"], row["repetitions"], quality
+                duration_sec = int(body.get("duration_sec") or 0)
+                ef, interval, reps, next_date, status, streak = sm2_next(
+                    row["ease_factor"],
+                    row["interval_days"],
+                    row["repetitions"],
+                    quality,
+                    duration_sec=duration_sec,
+                    streak_ok=int(row["streak_ok"] or 0),
                 )
                 conn.execute(
                     """
                     UPDATE wrong_questions
-                    SET ease_factor=?, interval_days=?, repetitions=?,
+                    SET ease_factor=?, interval_days=?, repetitions=?, streak_ok=?,
                         next_review_date=?, status=?, last_reviewed_at=?
                     WHERE id=?
                     """,
-                    (ef, interval, reps, next_date, status, now_iso(), wid),
+                    (ef, interval, reps, streak, next_date, status, now_iso(), wid),
                 )
                 conn.execute(
-                    "INSERT INTO practice_attempts (question_id, user_answer, is_correct, mode, created_at) VALUES (?, '', ?, 'wrong_review', ?)",
-                    (row["question_id"], 1 if quality >= 3 else 0, now_iso()),
+                    "INSERT INTO practice_attempts (question_id, user_answer, is_correct, duration_sec, mode, created_at) VALUES (?, '', ?, ?, 'wrong_review', ?)",
+                    (row["question_id"], 1 if quality >= 3 else 0, duration_sec, now_iso()),
                 )
+
+                # 联动关联公式/知识点掌握度
+                f_slug = row["formula_slug"] or ""
+                if f_slug:
+                    f_row = conn.execute("SELECT id, mastery FROM formulas WHERE slug=?", (f_slug,)).fetchone()
+                    if f_row:
+                        cur_m = f_row["mastery"]
+                        new_m = cur_m
+                        if quality < 3 and cur_m == "mastered":
+                            new_m = "fuzzy"
+                        elif status == "mastered" and cur_m != "mastered":
+                            new_m = "mastered"
+                        elif quality >= 4 and cur_m == "unseen":
+                            new_m = "fuzzy"
+                        if new_m != cur_m:
+                            conn.execute(
+                                "UPDATE formulas SET mastery=?, last_reviewed_at=? WHERE id=?",
+                                (new_m, now_iso(), f_row["id"]),
+                            )
                 conn.commit()
                 return self._send_json(
                     {
@@ -686,16 +804,26 @@ class KaogongHandler(BaseHTTPRequestHandler):
                         "interval_days": interval,
                         "next_review_date": next_date,
                         "repetitions": reps,
+                        "streak_ok": streak,
+                        "slow_downgraded": bool(quality >= 4 and duration_sec > 90),
                     }
                 )
 
-            # 更新错题归因 / 笔记 / 关联公式
+            # 更新错题归因 / 触发口诀 / 笔记 / 关联公式
             m = re.match(r"^/api/wrong/(\d+)/update$", path)
             if m:
                 wid = int(m.group(1))
                 fields = []
                 params = []
-                for col in ("error_tag", "user_note", "formula_slug", "status"):
+                if "error_tag" in body:
+                    tag = str(body["error_tag"])
+                    cat = str(body.get("error_category") or resolve_error_category(tag))
+                    fields.extend(["error_category = ?", "error_tag = ?"])
+                    params.extend([cat, tag])
+                elif "error_category" in body:
+                    fields.append("error_category = ?")
+                    params.append(str(body["error_category"]))
+                for col in ("user_note", "trigger_rule", "formula_slug", "status"):
                     if col in body:
                         fields.append(f"{col} = ?")
                         params.append(str(body[col]))
@@ -705,7 +833,7 @@ class KaogongHandler(BaseHTTPRequestHandler):
                     conn.commit()
                 return self._send_json({"ok": True})
 
-            # 公式卡掌握度 / 新增自定义公式
+            # 公式与知识点掌握度 / 自定义新增
             m = re.match(r"^/api/formulas/(\d+)/mastery$", path)
             if m:
                 fid = int(m.group(1))
@@ -724,7 +852,7 @@ class KaogongHandler(BaseHTTPRequestHandler):
                 expr = str(body.get("expression") or "").strip()
                 module = str(body.get("module") or "资料分析").strip()
                 if not title or not expr:
-                    return self._send_json({"error": "标题与公式内容不能为空"}, 400)
+                    return self._send_json({"error": "标题与内容不能为空"}, 400)
                 slug = f"custom-{dt.datetime.now().strftime('%Y%m%d%H%M%S')}"
                 cur = conn.execute(
                     """
@@ -749,7 +877,6 @@ class KaogongHandler(BaseHTTPRequestHandler):
                 conn.commit()
                 return self._send_json({"ok": True, "id": cur.lastrowid, "slug": slug})
 
-            # 生成本地结构化复盘报告（可选同步触发 agent-autoloop）
             if path == "/api/reviews/generate":
                 pid = int(body["paper_id"]) if body.get("paper_id") else None
                 out_path, md = generate_markdown_review(conn, pid)
@@ -760,14 +887,17 @@ class KaogongHandler(BaseHTTPRequestHandler):
                     agent_res = emit_event(
                         "kaogong.review_requested",
                         subject=f"review-{'paper-'+str(pid) if pid else 'snapshot'}",
-                        summary=f"请深化考公复盘报告：{out_path.name}",
-                        detail=f"待核验文件：{out_path.relative_to(ROOT).as_posix()}；请读取 data/autoloop_summary.json 给出更锐利的错因诊断与 3 条明日训练动作。",
+                        summary=f"深化浙江省考A类复盘报告：{out_path.name}",
+                        detail=f"待核验文件：{out_path.relative_to(ROOT).as_posix()}；用户刷题在粉笔完成，请聚焦错因归类、知识点沉淀与 ROI 对比，不要排每日刷题计划。",
                     )
                 return self._send_json({"ok": True, "file": out_path.name, "content_md": md, "autoloop": agent_res})
 
-            # 一键触发 agent-autoloop 任务
+            if path == "/api/backup":
+                out = backup_db()
+                return self._send_json({"ok": True, "file": out.name, "size_kb": round(out.stat().st_size / 1024, 1)})
+
             if path == "/api/autoloop/emit":
-                etype = str(body.get("type") or "kaogong.daily_brief")
+                etype = str(body.get("type") or "kaogong.review_requested")
                 subject = str(body.get("subject") or "kaogong-ui")
                 summary = str(body.get("summary") or "来自公考闭环的复盘请求")
                 detail = str(body.get("detail") or "")
@@ -783,7 +913,6 @@ class KaogongHandler(BaseHTTPRequestHandler):
                 res = trigger_rule(rule_name, subject=str(body.get("subject") or "ui"), reason=str(body.get("reason") or "手动触发"))
                 return self._send_json(res)
 
-            # 上传新粉笔 PDF（Base64）
             if path == "/api/import/pdf":
                 filename = Path(str(body.get("filename") or "upload.pdf")).name
                 b64 = str(body.get("content_base64") or "")
@@ -810,7 +939,6 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8788)
     args = parser.parse_args()
 
-    # 启动时确保认证配置就绪，并同步一次摘要与复盘文档
     ensure_auth_config()
     conn = connect_db()
     sync_markdown_reviews(conn)

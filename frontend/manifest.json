@@ -1,18 +1,28 @@
 {
-  "name": "公考闭环 · 粉笔错题公式复盘台",
-  "short_name": "公考闭环",
-  "description": "基本公式、粉笔错题集（SM-2）、试卷复盘与 Agent-Autoloop 自动化学习台",
+  "name": "公考闭环 · 浙江省考 A 类复盘台",
+  "short_name": "公考复盘",
+  "description": "浙江省考 A 类（综合管理）：粉笔错题归档、知识点公式库、ROI 复盘与 Agent-Autoloop 联动",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f6f3ec",
-  "theme_color": "#161b24",
+  "theme_color": "#1e1b17",
   "lang": "zh-CN",
   "icons": [
     {
-      "src": "/static/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }
