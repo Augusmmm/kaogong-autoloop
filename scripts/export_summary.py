@@ -25,7 +25,7 @@ def build_summary() -> dict:
         JOIN papers p ON p.id = q.paper_id
         WHERE w.status != 'mastered'
         ORDER BY CASE WHEN w.error_tag='待归因' THEN 0 ELSE 1 END, w.wrong_count DESC, w.id DESC
-        LIMIT 10
+        LIMIT 5
         """
     ).fetchall()
     weak_formulas = conn.execute(
@@ -34,7 +34,7 @@ def build_summary() -> dict:
         FROM formulas
         WHERE mastery IN ('unseen', 'fuzzy')
         ORDER BY priority DESC, id ASC
-        LIMIT 10
+        LIMIT 6
         """
     ).fetchall()
     conn.close()
@@ -84,7 +84,7 @@ def main() -> int:
     out = ROOT / "data" / "autoloop_summary.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     summary = build_summary()
-    out.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    out.write_text(json.dumps(summary, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"已导出考公复盘摘要 -> {out} ({out.stat().st_size} bytes)")
     return 0
 
