@@ -24,9 +24,10 @@ const XINGCE_MODULES = ['政治理论', '常识判断', '言语理解与表达',
 const TAB_META = {
   overview: ['复盘总览', '刷题在粉笔完成，这里专做复盘、归因与知识点沉淀（浙江省考 A 类）。'],
   knowledge: ['知识点与公式库', '覆盖行测六模块 + 浙江省情 + 行政复议法 + 申论 A 类框架，支持遮挡自测。'],
-  wrong: ['错题归档', '两级错因 + 触发口诀「下次看到___就___」+ 一题一屏键盘复盘。'],
+  wrong: ['错题归档', '两级错因 + FSRS-5 记忆调度 + 触发口诀 + 纯题二刷试卷。'],
   bank: ['粉笔导入库', '检索已导出的粉笔真题/收藏、查看原图切片，一键收录进错题归档。'],
   reviews: ['复盘报告', '单卷 ROI 性价比、题号段疲劳趋势与 agent-autoloop 深度复盘归档。'],
+  shenlun: ['申论采分点 AI 批改', '按浙江省考 A 类按点给分标准核对采分点、补全缺失关键词并提炼规范公文表述。'],
 };
 
 const BAIHUAFEN = [
@@ -114,6 +115,7 @@ function switchTab(tab) {
   if (tab === 'wrong') loadWrong();
   if (tab === 'bank') loadBank();
   if (tab === 'reviews') loadReviews();
+  if (tab === 'shenlun') loadShenlunHistory();
 }
 
 function elapsedSec() {
@@ -1136,7 +1138,104 @@ function init() {
     setTimeout(loadDashboard, 1200);
   };
 
+  if ($('#wrong-module-filter') && $('#btn-redo-sheet')) {
+    const syncRedoHref = () => {
+      const m = $('#wrong-module-filter').value;
+      $('#btn-redo-sheet').href = m ? `/api/wrong/redo-sheet?module=${encodeURIComponent(m)}` : '/api/wrong/redo-sheet';
+    };
+    $('#wrong-module-filter').addEventListener('change', syncRedoHref);
+  }
+
+  if ($('#btn-grade-shenlun')) {
+    $('#btn-grade-shenlun').onclick = submitShenlunGrade;
+  }
+
   loadDashboard();
+}
+
+/* ==================== 申论采分点 AI 批改 ==================== */
+function renderShenlunResult(res) {
+  const badge = $('#sl-score-badge');
+  if (badge) badge.textContent = `${res.score ?? 0} / ${res.max_score ?? 20} 分`;
+  const hitHtml = (res.points_hit || []).map((p) =>
+    `<li><strong>✓ ${esc(p.point)}</strong> (+${esc(p.score_got ?? '')}分)${p.comment ? ` · <span class="muted">${esc(p.comment)}</span>` : ''}</li>`
+  ).join('') || '<li class="muted">暂无记录</li>';
+  const missHtml = (res.points_missed || []).map((p) =>
+    `<li><strong>✗ ${esc(p.point)}</strong> (-${esc(p.score_lost ?? '')}分)${p.fix ? ` · 补写：${esc(p.fix)}` : ''}</li>`
+  ).join('') || '<li class="muted">未发现明显漏点</li>';
+  const kwHtml = (res.missing_keywords || []).map((k) => `<span class="tag tag-accent">${esc(k)}</span>`).join(' ') || '<span class="muted">无</span>';
+  const rwHtml = (res.formal_rewrites || []).map((r) =>
+    `<div style="padding:8px 10px;border-radius:8px;background:var(--surface-2,rgba(127,127,127,.08));margin-bottom:6px;font-size:13px;">
+      <div class="muted">原句：${esc(r.before)}</div>
+      <div><strong>规范词：</strong>${esc(r.after)}</div>
+    </div>`
+  ).join('') || '<p class="muted small">表达较规范，无须大幅改写。</p>';
+  $('#sl-result-body').innerHTML = `
+    ${res.overall_advice ? `<div style="padding:10px 12px;border-radius:8px;background:var(--surface-2,rgba(127,127,127,.08));margin-bottom:12px;"><strong>总评建议：</strong>${esc(res.overall_advice)}</div>` : ''}
+    ${res.ocr_text ? `<details style="margin-bottom:10px;"><summary class="muted small" style="cursor:pointer;">查看手写图 OCR 识别原文</summary><pre style="white-space:pre-wrap;font-size:12.5px;">${esc(res.ocr_text)}</pre></details>` : ''}
+    <h4 style="margin:8px 0 4px;">已命中采分点</h4><ul style="margin:0 0 10px;padding-left:18px;font-size:13.5px;">${hitHtml}</ul>
+    <h4 style="margin:8px 0 4px;">漏掉 / 待完善采分点</h4><ul style="margin:0 0 10px;padding-left:18px;font-size:13.5px;">${missHtml}</ul>
+    <h4 style="margin:8px 0 6px;">高频漏掉关键词</h4><div style="margin-bottom:10px;display:flex;gap:6px;flex-wrap:wrap;">${kwHtml}</div>
+    <h4 style="margin:8px 0 6px;">公文规范词改写</h4>${rwHtml}
+  `;
+}
+
+async function loadShenlunHistory() {
+  try {
+    const data = await api('/api/shenlun');
+    const items = data.items || [];
+    $('#sl-history-meta').textContent = `共 ${items.length} 条记录`;
+    $('#sl-history-list').innerHTML = items.length
+      ? items.map((it, idx) => `
+          <div class="archive-item" data-sl-idx="${idx}" style="cursor:pointer;">
+            <div><strong>[${esc(it.question_type)}] ${esc(it.question_title)}</strong></div>
+            <div class="muted small">${esc(it.created_at)} · 得分 <strong>${it.score}/${it.max_score}</strong></div>
+          </div>`).join('')
+      : '<p class="muted small">还没有申论批改记录，粘贴作答或上传照片即可开始。</p>';
+    $$('[data-sl-idx]').forEach((el) => {
+      el.onclick = () => {
+        const it = items[Number(el.dataset.slIdx)];
+        if (it && it.result) renderShenlunResult(it.result);
+      };
+    });
+  } catch (e) { toast('加载申论记录失败：' + e.message); }
+}
+
+async function submitShenlunGrade() {
+  const btn = $('#btn-grade-shenlun');
+  const file = $('#sl-image').files[0];
+  let imageDataUrl = '';
+  if (file) {
+    imageDataUrl = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = reject;
+      r.readAsDataURL(file);
+    });
+  }
+  const userAns = $('#sl-answer').value.trim();
+  if (!userAns && !imageDataUrl) return toast('请先粘贴申论作答或上传手写照片');
+  btn.disabled = true; btn.textContent = 'AI 阅卷批改中…';
+  try {
+    const resp = await api('/api/shenlun/grade', {
+      method: 'POST',
+      body: JSON.stringify({
+        question_type: $('#sl-type').value,
+        max_score: Number($('#sl-max').value) || 20,
+        question_title: $('#sl-title').value.trim() || '浙江省考 A 类申论作答',
+        ref_points: $('#sl-ref').value.trim(),
+        user_answer: userAns,
+        image_data_url: imageDataUrl,
+      }),
+    });
+    renderShenlunResult(resp.result);
+    toast('批改完成并已归档！');
+    loadShenlunHistory();
+  } catch (e) {
+    toast('批改失败：' + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = 'AI 采分点批改';
+  }
 }
 
 document.addEventListener('DOMContentLoaded', init);

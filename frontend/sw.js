@@ -1,6 +1,6 @@
 // Network-First Service Worker（网络优先 + 离线缓存回退）
 // 仅缓存同源 200 且非重定向响应，绝不缓存 Cloudflare Access 登录页或跳转。
-const CACHE_NAME = 'kaogong-a-v2';
+const CACHE_NAME = 'kaogong-a-v3';
 const PRECACHE = ['/manifest.json', '/static/icon-192.png', '/static/icon-512.png', '/static/icon.svg'];
 
 self.addEventListener('install', (event) => {

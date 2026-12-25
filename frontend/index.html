@@ -48,6 +48,10 @@
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
           <span class="nav-label">复盘报告</span>
         </button>
+        <button class="nav-item" data-tab="shenlun">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span class="nav-label">申论批改</span>
+        </button>
       </nav>
 
       <div class="sidebar-foot">
@@ -179,6 +183,8 @@
             </select>
             <input type="search" id="wrong-search" class="input" placeholder="搜索题干 / 笔记 / 触发口诀…" />
             <button class="btn btn-outline btn-sm" id="btn-toggle-focus">一题一屏</button>
+            <a class="btn btn-outline btn-sm" id="btn-redo-sheet" href="/api/wrong/redo-sheet" target="_blank">纯题二刷页 ↗</a>
+            <a class="btn btn-outline btn-sm" href="/api/wrong/mnemonics-card" target="_blank">考前口诀卡 ↗</a>
             <a class="btn btn-outline btn-sm" href="/api/wrong/export" download>导出 MD</a>
           </div>
         </div>
@@ -249,6 +255,57 @@
               <p class="muted">选择任意复盘报告即可阅读，也可点击上方按钮生成最新试卷复盘。</p>
             </div>
           </div>
+        </div>
+      </section>
+
+      <!-- Tab 6: 申论采分点 AI 批改 -->
+      <section class="tab-panel" id="tab-shenlun">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>浙江省考 A 类申论采分点批改</h2>
+                <p class="muted small">支持直接粘贴作答，或拍照上传手写作答图（AI 自动 OCR + 逐条采分点核对 + 规范词改写）</p>
+              </div>
+            </div>
+            <div class="form-stack">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <select id="sl-type" class="select">
+                  <option value="归纳概括">归纳概括</option>
+                  <option value="综合分析">综合分析</option>
+                  <option value="提出对策">提出对策</option>
+                  <option value="应用文">应用文 / 公文</option>
+                  <option value="大作文">大作文</option>
+                </select>
+                <input id="sl-max" type="number" class="input" style="width:96px;" value="20" min="5" max="100" title="满分分值" />
+                <input id="sl-title" class="input" style="flex:1;min-width:180px;" placeholder="题目标题（如：2026 浙江 A 第一题 基层治理成效概括）" />
+              </div>
+              <textarea id="sl-ref" class="textarea full-w" rows="3" placeholder="可选：粘贴参考答案要点或材料核心关键词（不填也可直接按浙江 A 类规范批改）"></textarea>
+              <textarea id="sl-answer" class="textarea full-w" rows="7" placeholder="粘贴你的申论作答内容（如果下方上传手写照片，这里可留空）…"></textarea>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <input type="file" id="sl-image" accept="image/*" class="file-input" style="flex:1;" />
+                <button class="btn btn-primary" id="btn-grade-shenlun">AI 采分点批改</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>批改结果与规范词提升</h2>
+              <span class="tag tag-accent" id="sl-score-badge">待批改</span>
+            </div>
+            <div id="sl-result-body">
+              <p class="muted">提交作答后，这里会逐条显示：得分、命中采分点、漏掉采分点、缺失关键词与公文规范词改写。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px;">
+          <div class="card-head">
+            <h2>历史批改记录</h2>
+            <span class="muted small" id="sl-history-meta"></span>
+          </div>
+          <div id="sl-history-list" class="archive-list"></div>
         </div>
       </section>
     </main>

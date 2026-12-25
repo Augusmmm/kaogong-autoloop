@@ -179,6 +179,19 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS shenlun_submissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_title TEXT NOT NULL,
+    question_type TEXT NOT NULL DEFAULT '归纳概括',
+    max_score REAL NOT NULL DEFAULT 20.0,
+    material_excerpt TEXT DEFAULT '',
+    ref_points TEXT DEFAULT '',
+    user_answer TEXT NOT NULL,
+    score REAL DEFAULT 0.0,
+    result_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_questions_module ON questions(module);
 CREATE INDEX IF NOT EXISTS idx_questions_paper ON questions(paper_id);
 CREATE INDEX IF NOT EXISTS idx_wrong_due ON wrong_questions(status, next_review_date);
@@ -202,6 +215,10 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE wrong_questions ADD COLUMN trigger_rule TEXT DEFAULT ''")
     if "streak_ok" not in cols:
         conn.execute("ALTER TABLE wrong_questions ADD COLUMN streak_ok INTEGER NOT NULL DEFAULT 0")
+    if "fsrs_stability" not in cols:
+        conn.execute("ALTER TABLE wrong_questions ADD COLUMN fsrs_stability REAL NOT NULL DEFAULT 0.0")
+    if "fsrs_difficulty" not in cols:
+        conn.execute("ALTER TABLE wrong_questions ADD COLUMN fsrs_difficulty REAL NOT NULL DEFAULT 5.0")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_wrong_cat ON wrong_questions(error_category, error_tag)")
 
     # 兼容迁移旧标签到两级错因（保留用户已改过的备注与笔记）
@@ -273,6 +290,208 @@ def sm2_next(
     new_ef = max(1.3, round(ease_factor + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02)), 2))
     next_date = (dt.date.today() + dt.timedelta(days=new_interval)).isoformat()
     return new_ef, new_interval, new_reps, next_date, new_status, new_streak
+
+
+FSRS5_W = (
+    0.40255, 1.18385, 3.173, 15.69105,
+    7.1949, 0.5345, 1.4604, 0.0046,
+    1.54575, 0.1192, 1.01925, 1.9395,
+    0.11, 0.29605, 2.2698, 0.2315,
+    2.9898, 0.51655, 0.6621,
+)
+
+
+def fsrs_next(
+    stability: float,
+    difficulty: float,
+    interval_days: int,
+    repetitions: int,
+    quality: int,
+    duration_sec: int = 0,
+    streak_ok: int = 0,
+    last_reviewed_at: str | None = None,
+) -> tuple[float, float, int, int, str, str, int]:
+    """标准 FSRS-5 间隔重复调度（结合公考 >90s 超时降级与客观掌握门槛）。
+    quality: 1=又错了(Again), 3=勉强(Hard), 4=想起来了(Good), 5=秒杀(Easy)。
+    返回: (stability, difficulty, interval_days, repetitions, next_date, status, streak_ok)
+    """
+    import math
+
+    q = max(1, min(5, int(quality)))
+    if q >= 4 and duration_sec > 90:
+        q = 3  # 超时做对算勉强
+
+    grade_map = {1: 1, 2: 1, 3: 2, 4: 3, 5: 4}
+    g = grade_map.get(q, 3)
+
+    w = FSRS5_W
+    factor = 19.0 / 81.0
+    decay = -0.5
+
+    def clamp_d(val: float) -> float:
+        return max(1.0, min(10.0, val))
+
+    def init_d(grade: int) -> float:
+        return clamp_d(w[4] - math.exp(w[5] * (grade - 1)) + 1.0)
+
+    is_new = (repetitions <= 0) or (stability <= 0.0)
+    if is_new:
+        new_s = max(0.1, w[g - 1])
+        new_d = init_d(g)
+        if g == 1:
+            new_reps, new_streak, new_interval, new_status = 0, 0, 1, "active"
+        elif g == 2:
+            new_reps, new_streak, new_interval, new_status = 1, streak_ok, max(1, round(new_s)), "reviewing"
+        else:
+            new_reps = 1
+            new_streak = streak_ok + 1
+            new_interval = max(1, min(90, round(new_s)))
+            new_status = "mastered" if (new_streak >= 2 and new_interval >= 7 and q >= 4) else "reviewing"
+    else:
+        elapsed = float(max(1, interval_days))
+        if last_reviewed_at:
+            try:
+                prev_dt = dt.datetime.strptime(last_reviewed_at[:19], "%Y-%m-%d %H:%M:%S")
+                elapsed = max(0.1, (dt.datetime.now() - prev_dt).total_seconds() / 86400.0)
+            except ValueError:
+                pass
+        r = math.pow(1.0 + factor * (elapsed / max(0.1, stability)), decay)
+        d0 = clamp_d(difficulty or 5.0)
+        d_next = clamp_d(w[7] * init_d(4) + (1.0 - w[7]) * (d0 - w[6] * (g - 3) * ((10.0 - d0) / 9.0)))
+        new_d = d_next
+        if g == 1:
+            new_s = min(
+                stability,
+                max(
+                    0.1,
+                    w[11] * math.pow(d_next, -w[12]) * (math.pow(stability + 1.0, w[13]) - 1.0) * math.exp(w[14] * (1.0 - r)),
+                ),
+            )
+            new_reps, new_streak, new_interval, new_status = 0, 0, 1, "active"
+        else:
+            hard_pen = w[15] if g == 2 else 1.0
+            easy_bon = w[16] if g == 4 else 1.0
+            if elapsed < 1.0:
+                new_s = max(0.2, stability * math.exp(w[17] * (g - 3 + w[18])))
+            else:
+                new_s = max(
+                    0.2,
+                    stability
+                    * (
+                        1.0
+                        + math.exp(w[8])
+                        * (11.0 - d_next)
+                        * math.pow(stability, -w[9])
+                        * (math.exp(w[10] * (1.0 - r)) - 1.0)
+                        * hard_pen
+                        * easy_bon
+                    ),
+                )
+            if g == 2:
+                new_reps = max(1, repetitions)
+                new_streak = streak_ok
+                new_interval = max(1, min(30, round(new_s)))
+                new_status = "reviewing"
+            else:
+                new_reps = repetitions + 1
+                new_streak = streak_ok + 1
+                new_interval = max(2 if g == 4 else 1, min(90, round(new_s)))
+                new_status = "mastered" if (new_streak >= 2 and new_interval >= 7 and q >= 4) else "reviewing"
+
+    next_date = (dt.date.today() + dt.timedelta(days=new_interval)).isoformat()
+    return round(new_s, 2), round(new_d, 2), int(new_interval), int(new_reps), next_date, new_status, int(new_streak)
+
+
+def ingest_external_wrong_question(
+    conn: sqlite3.Connection,
+    *,
+    module: str,
+    stem: str,
+    options: dict[str, str] | None = None,
+    correct_answer: str = "",
+    user_answer: str = "",
+    explanation: str = "",
+    error_category: str = "",
+    error_tag: str = "",
+    trigger_rule: str = "",
+    user_note: str = "",
+    formula_slug: str = "",
+    source_title: str = "飞书错题快录（粉笔/拍照）",
+    image_path: str = "",
+) -> dict[str, Any]:
+    """将飞书截图 OCR / 语音快录 / 外部错题写入 papers + questions + wrong_questions。"""
+    now = now_iso()
+    clean_module = module if module in XINGCE_MODULES else "判断推理"
+    clean_stem = (stem or "").strip()
+    if not clean_stem:
+        raise ValueError("题干不能为空")
+
+    paper = conn.execute("SELECT id FROM papers WHERE title = ?", (source_title,)).fetchone()
+    if paper:
+        paper_id = int(paper["id"])
+    else:
+        cur = conn.execute(
+            """
+            INSERT INTO papers (title, short_title, source_type, region, category, imported_at)
+            VALUES (?, '飞书快录', 'feishu_ocr', '浙江', 'A类', ?)
+            """,
+            (source_title, now),
+        )
+        paper_id = int(cur.lastrowid)
+
+    max_q = conn.execute("SELECT COALESCE(MAX(q_num), 0) FROM questions WHERE paper_id = ?", (paper_id,)).fetchone()[0]
+    next_q_num = int(max_q) + 1
+    opts_json = json.dumps(options or {}, ensure_ascii=False)
+    cur_q = conn.execute(
+        """
+        INSERT INTO questions
+            (paper_id, q_num, module, stem, options_json, correct_answer,
+             fenbi_user_answer, fenbi_is_correct, explanation, image_path, has_visual, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+        """,
+        (
+            paper_id,
+            next_q_num,
+            clean_module,
+            clean_stem,
+            opts_json,
+            (correct_answer or "").strip().upper(),
+            (user_answer or "").strip().upper(),
+            (explanation or "").strip(),
+            image_path,
+            1 if image_path else 0,
+            now,
+        ),
+    )
+    qid = int(cur_q.lastrowid)
+    conn.execute("UPDATE papers SET question_count = question_count + 1, answered_count = answered_count + 1 WHERE id = ?", (paper_id,))
+
+    guessed_slug = formula_slug.strip() if formula_slug else auto_guess_formula_slug(clean_module, clean_stem)
+    tag = (error_tag or "").strip() or "待归因"
+    cat = (error_category or "").strip() or resolve_error_category(tag)
+    wid = upsert_wrong_question(
+        conn,
+        qid,
+        user_answer=(user_answer or "").strip().upper(),
+        error_tag=tag,
+        formula_slug=guessed_slug,
+        due_today=True,
+    )
+    conn.execute(
+        "UPDATE wrong_questions SET error_category=?, trigger_rule=?, user_note=? WHERE id=?",
+        (cat, (trigger_rule or "").strip(), (user_note or "").strip(), wid),
+    )
+    conn.commit()
+    return {
+        "paper_id": paper_id,
+        "question_id": qid,
+        "wrong_id": wid,
+        "q_num": next_q_num,
+        "module": clean_module,
+        "formula_slug": guessed_slug,
+        "error_category": cat,
+        "error_tag": tag,
+    }
 
 
 def resolve_error_category(tag: str) -> str:

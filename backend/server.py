@@ -29,6 +29,8 @@ from backend.auth import (  # noqa: E402
     verify_password,
     verify_session_cookie,
 )
+import html as html_lib
+from backend.ai_tools import grade_shenlun, ocr_fenbi_wrong_question  # noqa: E402
 from backend.autoloop_client import emit_event, get_hub_status, trigger_rule  # noqa: E402
 from backend.db import (  # noqa: E402
     ERROR_TAGS,
@@ -38,7 +40,9 @@ from backend.db import (  # noqa: E402
     MODULES,
     XINGCE_MODULES,
     connect_db,
+    fsrs_next,
     get_dashboard_data,
+    ingest_external_wrong_question,
     now_iso,
     resolve_error_category,
     row_to_question,
@@ -653,6 +657,169 @@ class KaogongHandler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
                 return
 
+            if path == "/api/wrong/redo-sheet":
+                mod_filter = q1("module")
+                where = ["w.status != 'mastered'"]
+                params: list[Any] = []
+                if mod_filter:
+                    where.append("q.module = ?")
+                    params.append(mod_filter)
+                rows = conn.execute(
+                    f"""
+                    SELECT q.module, q.q_num, q.stem, q.options_json, q.correct_answer,
+                           w.error_category, w.error_tag, w.trigger_rule, w.wrong_count, p.short_title
+                    FROM wrong_questions w
+                    JOIN questions q ON q.id = w.question_id
+                    JOIN papers p ON p.id = q.paper_id
+                    WHERE {' AND '.join(where)}
+                    ORDER BY w.wrong_count DESC, q.module, w.id DESC
+                    LIMIT 60
+                    """,
+                    params,
+                ).fetchall()
+                q_blocks = []
+                a_blocks = []
+                for idx, r in enumerate(rows, 1):
+                    try:
+                        opts = json.loads(r["options_json"] or "{}")
+                    except Exception:
+                        opts = {}
+                    opt_html = "".join(
+                        f"<div class='opt'><strong>{html_lib.escape(str(k))}.</strong> {html_lib.escape(str(v))}</div>"
+                        for k, v in opts.items()
+                    )
+                    q_blocks.append(
+                        f"<article class='q-item'>"
+                        f"<div class='q-meta'>{idx}. [{html_lib.escape(r['module'])}] {html_lib.escape(r['short_title'])} #{r['q_num']} · 错 {r['wrong_count']} 次</div>"
+                        f"<div class='q-stem'>{html_lib.escape(r['stem']).replace(chr(10), '<br/>')}</div>"
+                        f"<div class='q-opts'>{opt_html}</div>"
+                        f"</article>"
+                    )
+                    rule_txt = f" ｜ 口诀：{html_lib.escape(r['trigger_rule'])}" if r["trigger_rule"] else ""
+                    a_blocks.append(
+                        f"<li><strong>第 {idx} 题：{html_lib.escape(r['correct_answer'] or '无')}</strong>"
+                        f"（{html_lib.escape(r['error_category'])}/{html_lib.escape(r['error_tag'])}{rule_txt}）</li>"
+                    )
+                page_html = f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>纯题二刷试卷 · 浙江省考 A 类</title>
+<style>
+  body{{font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;max-width:860px;margin:0 auto;padding:24px;color:#1d1d1f;line-height:1.65;}}
+  .bar{{display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:2px solid #1d1d1f;padding-bottom:12px;margin-bottom:20px;flex-wrap:wrap;}}
+  .btn{{padding:7px 14px;border-radius:8px;border:1px solid #d2d2d7;background:#fff;cursor:pointer;font-size:13px;}}
+  .btn-p{{background:#0071e3;color:#fff;border-color:#0071e3;}}
+  .q-item{{padding:14px 0;border-bottom:1px dashed #d2d2d7;page-break-inside:avoid;}}
+  .q-meta{{font-size:12.5px;color:#6e6e73;font-weight:600;margin-bottom:4px;}}
+  .q-opts{{margin-top:8px;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:6px 16px;font-size:14px;}}
+  .ans-box{{margin-top:28px;padding:16px 20px;background:#f5f5f7;border-radius:12px;}}
+  .hidden{{display:none;}}
+  @media print{{.no-print{{display:none!important;}} body{{padding:0;}}}}
+</style></head><body>
+<div class="bar">
+  <div><h1 style="margin:0;font-size:20px;">纯题二刷试卷（隐藏答案版）</h1><div style="font-size:12.5px;color:#6e6e73;">生成时间：{now_iso()} · 共 {len(rows)} 题{(' · 模块：' + html_lib.escape(mod_filter)) if mod_filter else ''}</div></div>
+  <div class="no-print" style="display:flex;gap:8px;">
+    <button class="btn" onclick="document.getElementById('ansBox').classList.toggle('hidden')">显示 / 隐藏答案</button>
+    <button class="btn btn-p" onclick="window.print()">打印 / 存为 PDF</button>
+  </div>
+</div>
+{''.join(q_blocks) or '<p>当前暂无未掌握错题，干得漂亮！</p>'}
+<section id="ansBox" class="ans-box hidden">
+  <h2 style="margin-top:0;font-size:16px;">参考答案与触发口诀</h2>
+  <ol style="margin:0;padding-left:20px;font-size:13.5px;">{''.join(a_blocks)}</ol>
+</section>
+</body></html>"""
+                data = page_html.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            if path == "/api/wrong/mnemonics-card":
+                rule_rows = conn.execute(
+                    """
+                    SELECT q.module, w.error_category, w.error_tag, w.trigger_rule, w.user_note, w.wrong_count
+                    FROM wrong_questions w
+                    JOIN questions q ON q.id = w.question_id
+                    WHERE TRIM(COALESCE(w.trigger_rule, '')) != ''
+                    ORDER BY q.module, w.wrong_count DESC
+                    LIMIT 120
+                    """
+                ).fetchall()
+                formula_rows = conn.execute(
+                    """
+                    SELECT module, title, expression, mnemonic, pitfalls
+                    FROM formulas
+                    WHERE mastery != 'mastered' OR priority >= 4
+                    ORDER BY module, priority DESC
+                    LIMIT 60
+                    """
+                ).fetchall()
+                by_mod: dict[str, list[str]] = {}
+                for r in rule_rows:
+                    by_mod.setdefault(r["module"], []).append(
+                        f"<li><strong>{html_lib.escape(r['trigger_rule'])}</strong>"
+                        f" <span class='tag'>{html_lib.escape(r['error_category'])}/{html_lib.escape(r['error_tag'])}</span>"
+                        f"{(' · ' + html_lib.escape(r['user_note'][:60])) if r['user_note'] else ''}</li>"
+                    )
+                f_by_mod: dict[str, list[str]] = {}
+                for f in formula_rows:
+                    m_txt = f"（口诀：{html_lib.escape(f['mnemonic'])}）" if f["mnemonic"] else ""
+                    f_by_mod.setdefault(f["module"], []).append(
+                        f"<li><strong>{html_lib.escape(f['title'])}</strong>：{html_lib.escape(f['expression'])}{m_txt}</li>"
+                    )
+                rule_sections = "".join(
+                    f"<div class='card'><h3>{html_lib.escape(mod)} · 触发口诀</h3><ul>{''.join(items)}</ul></div>"
+                    for mod, items in by_mod.items()
+                ) or "<div class='card'><p>暂无手写触发口诀：在错题归档或飞书发错题截图时自动沉淀「下次看到___就___」。</p></div>"
+                formula_sections = "".join(
+                    f"<div class='card'><h3>{html_lib.escape(mod)} · 高频必背公式</h3><ul>{''.join(items)}</ul></div>"
+                    for mod, items in f_by_mod.items()
+                )
+                page_html = f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>考前 1 页触发口诀速背卡 · 浙江省考 A 类</title>
+<style>
+  body{{font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;max-width:960px;margin:0 auto;padding:20px;background:#f5f5f7;color:#1d1d1f;line-height:1.55;}}
+  .top{{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:10px;}}
+  .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:12px;}}
+  .card{{background:#fff;border:1px solid #e5e5ea;border-radius:12px;padding:14px 16px;page-break-inside:avoid;}}
+  .card h3{{margin:0 0 8px;font-size:15px;color:#0071e3;border-bottom:1px solid #f0f0f5;padding-bottom:6px;}}
+  .card ul{{margin:0;padding-left:18px;font-size:13px;}}
+  .card li{{margin-bottom:5px;}}
+  .tag{{display:inline-block;padding:1px 6px;border-radius:999px;background:#f0f4ff;color:#1d4ed8;font-size:11px;}}
+  .btn{{padding:7px 14px;border-radius:8px;border:none;background:#0071e3;color:#fff;cursor:pointer;font-size:13px;}}
+  @media print{{.no-print{{display:none!important;}} body{{background:#fff;padding:0;}}}}
+</style></head><body>
+<div class="top">
+  <div><h1 style="margin:0;font-size:20px;">浙江省考 A 类 · 考前触发口诀与高频公式速背卡</h1><div style="font-size:12px;color:#6e6e73;">更新于 {now_iso()} · 触发口诀 {len(rule_rows)} 条 · 高频公式 {len(formula_rows)} 条</div></div>
+  <button class="btn no-print" onclick="window.print()">打印 / 存为 1 页 PDF</button>
+</div>
+<div class="grid">{rule_sections}{formula_sections}</div>
+</body></html>"""
+                data = page_html.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            if path == "/api/shenlun":
+                rows = conn.execute(
+                    "SELECT * FROM shenlun_submissions ORDER BY id DESC LIMIT 30"
+                ).fetchall()
+                out = []
+                for r in rows:
+                    d = dict(r)
+                    try:
+                        d["result"] = json.loads(d.pop("result_json") or "{}")
+                    except Exception:
+                        d["result"] = {}
+                    out.append(d)
+                return self._send_json({"items": out})
+
             if path == "/api/reviews":
                 sync_markdown_reviews(conn)
                 rows = conn.execute("SELECT * FROM reviews ORDER BY id DESC").fetchall()
@@ -748,7 +915,7 @@ class KaogongHandler(BaseHTTPRequestHandler):
                 conn.commit()
                 return self._send_json({"ok": True, "is_starred": new_val})
 
-            # 改良 SM-2 复习打分 + 关联知识点掌握度联动
+            # 标准 FSRS-5 复习打分 + 关联知识点掌握度联动
             m = re.match(r"^/api/wrong/(\d+)/review$", path)
             if m:
                 wid = int(m.group(1))
@@ -757,22 +924,24 @@ class KaogongHandler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "错题不存在"}, 404)
                 quality = int(body.get("quality", 3))
                 duration_sec = int(body.get("duration_sec") or 0)
-                ef, interval, reps, next_date, status, streak = sm2_next(
-                    row["ease_factor"],
-                    row["interval_days"],
-                    row["repetitions"],
+                stab, diff, interval, reps, next_date, status, streak = fsrs_next(
+                    float(row["fsrs_stability"] or 0.0),
+                    float(row["fsrs_difficulty"] or 5.0),
+                    int(row["interval_days"] or 1),
+                    int(row["repetitions"] or 0),
                     quality,
                     duration_sec=duration_sec,
                     streak_ok=int(row["streak_ok"] or 0),
+                    last_reviewed_at=row["last_reviewed_at"],
                 )
                 conn.execute(
                     """
                     UPDATE wrong_questions
-                    SET ease_factor=?, interval_days=?, repetitions=?, streak_ok=?,
+                    SET fsrs_stability=?, fsrs_difficulty=?, interval_days=?, repetitions=?, streak_ok=?,
                         next_review_date=?, status=?, last_reviewed_at=?
                     WHERE id=?
                     """,
-                    (ef, interval, reps, streak, next_date, status, now_iso(), wid),
+                    (stab, diff, interval, reps, streak, next_date, status, now_iso(), wid),
                 )
                 conn.execute(
                     "INSERT INTO practice_attempts (question_id, user_answer, is_correct, duration_sec, mode, created_at) VALUES (?, '', ?, ?, 'wrong_review', ?)",
@@ -801,6 +970,9 @@ class KaogongHandler(BaseHTTPRequestHandler):
                 return self._send_json(
                     {
                         "ok": True,
+                        "scheduler": "FSRS-5",
+                        "stability": stab,
+                        "difficulty": diff,
                         "status": status,
                         "interval_days": interval,
                         "next_review_date": next_date,
@@ -809,6 +981,71 @@ class KaogongHandler(BaseHTTPRequestHandler):
                         "slow_downgraded": bool(quality >= 4 and duration_sec > 90),
                     }
                 )
+
+            # 外部错题快录（支持 OCR 截图或文本直入）
+            if path == "/api/wrong/quick-add":
+                img_data = str(body.get("image_data_url") or "")
+                parsed = {}
+                if img_data:
+                    parsed = ocr_fenbi_wrong_question(image_data_url=img_data, hint_text=str(body.get("hint") or ""))
+                res = ingest_external_wrong_question(
+                    conn,
+                    module=str(body.get("module") or parsed.get("module") or "判断推理"),
+                    stem=str(body.get("stem") or parsed.get("stem") or ""),
+                    options=body.get("options") if isinstance(body.get("options"), dict) else parsed.get("options"),
+                    correct_answer=str(body.get("correct_answer") or parsed.get("correct_answer") or ""),
+                    user_answer=str(body.get("user_answer") or parsed.get("user_answer") or ""),
+                    explanation=str(body.get("explanation") or parsed.get("explanation") or ""),
+                    error_category=str(body.get("error_category") or parsed.get("error_category") or ""),
+                    error_tag=str(body.get("error_tag") or parsed.get("error_tag") or ""),
+                    trigger_rule=str(body.get("trigger_rule") or parsed.get("trigger_rule") or ""),
+                    user_note=str(body.get("user_note") or parsed.get("user_note") or ""),
+                    formula_slug=str(body.get("formula_slug") or ""),
+                )
+                export_summary_main()
+                return self._send_json({"ok": True, **res, "parsed": parsed})
+
+            # 浙江省考 A 类申论采分点 AI 批改
+            if path == "/api/shenlun/grade":
+                q_title = str(body.get("question_title") or "浙江省考 A 类申论作答").strip()
+                q_type = str(body.get("question_type") or "归纳概括").strip()
+                max_score = float(body.get("max_score") or 20.0)
+                material = str(body.get("material_excerpt") or "").strip()
+                ref_pts = str(body.get("ref_points") or "").strip()
+                u_ans = str(body.get("user_answer") or "").strip()
+                img_data = str(body.get("image_data_url") or "").strip()
+                if not u_ans and not img_data:
+                    return self._send_json({"error": "请粘贴你的申论作答，或上传手写作答照片"}, 400)
+                graded = grade_shenlun(
+                    question_title=q_title,
+                    question_type=q_type,
+                    max_score=max_score,
+                    material_excerpt=material,
+                    ref_points=ref_pts,
+                    user_answer=u_ans,
+                    image_data_url=img_data,
+                )
+                saved_answer = u_ans or graded.get("ocr_text") or "（手写图批改）"
+                cur = conn.execute(
+                    """
+                    INSERT INTO shenlun_submissions
+                        (question_title, question_type, max_score, material_excerpt, ref_points, user_answer, score, result_json, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        q_title,
+                        q_type,
+                        float(graded.get("max_score") or max_score),
+                        material,
+                        ref_pts,
+                        saved_answer,
+                        float(graded.get("score") or 0.0),
+                        json.dumps(graded, ensure_ascii=False),
+                        now_iso(),
+                    ),
+                )
+                conn.commit()
+                return self._send_json({"ok": True, "id": cur.lastrowid, "result": graded})
 
             # 更新错题归因 / 触发口诀 / 笔记 / 关联公式
             m = re.match(r"^/api/wrong/(\d+)/update$", path)

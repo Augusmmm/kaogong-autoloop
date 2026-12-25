@@ -62,6 +62,49 @@ class TestKaogongCore(unittest.TestCase):
             self.assertEqual(res2["verdict"], "FAIL")
             self.assertIn("关联公式", res2["missing"])
 
+    def test_fsrs_next_and_external_wrong_ingest(self) -> None:
+        from backend.db import connect_db, fsrs_next, ingest_external_wrong_question
+
+        # 1) FSRS-5 progression & slow-answer downgrade
+        s1, d1, iv1, r1, _, st1, sk1 = fsrs_next(0.0, 5.0, 1, 0, quality=4, duration_sec=35, streak_ok=0)
+        self.assertGreater(s1, 2.0)
+        self.assertEqual(r1, 1)
+        self.assertEqual(sk1, 1)
+        self.assertEqual(st1, "reviewing")
+
+        # Second Good review -> longer interval and mastered once >=7d & streak>=2
+        s2, d2, iv2, r2, _, st2, sk2 = fsrs_next(s1, d1, iv1, r1, quality=4, duration_sec=40, streak_ok=sk1)
+        self.assertGreater(s2, s1)
+        self.assertGreaterEqual(iv2, 7)
+        self.assertEqual(sk2, 2)
+        self.assertEqual(st2, "mastered")
+
+        # Slow >90s answer downgrades Good -> Hard (does not increment streak)
+        _, _, _, _, _, st_slow, sk_slow = fsrs_next(s1, d1, iv1, r1, quality=4, duration_sec=120, streak_ok=1)
+        self.assertEqual(sk_slow, 1)
+        self.assertEqual(st_slow, "reviewing")
+
+        # 2) External wrong ingest (Feishu OCR / voice)
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "test.db"
+            conn = connect_db(db_path)
+            res = ingest_external_wrong_question(
+                conn,
+                module="资料分析",
+                stem="2025年某省出口占比比上年上升还是下降多少个百分点（两期比重）？",
+                options={"A": "上升0.5个百分点", "B": "下降0.5个百分点"},
+                correct_answer="A",
+                user_answer="B",
+                error_category="知识",
+                error_tag="公式盲区",
+                trigger_rule="下次看到比重比上年上升/下降百分点就先看 a-b 符号",
+            )
+            self.assertEqual(res["formula_slug"], "zl-two-period-share")
+            self.assertEqual(res["error_category"], "知识")
+            row = conn.execute("SELECT trigger_rule, error_tag FROM wrong_questions WHERE id=?", (res["wrong_id"],)).fetchone()
+            self.assertIn("a-b", row["trigger_rule"])
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()
