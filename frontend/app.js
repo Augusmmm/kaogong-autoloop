@@ -1072,6 +1072,14 @@ function init() {
   $('#btn-quick-drill').onclick = startDrill;
   $('#btn-focus-untagged').onclick = () => jumpWrong({ status: 'untagged' });
   $('#btn-add-formula').onclick = () => openModal('modal-formula');
+  $('#btn-formula-game').onclick = () => {
+    if (!window.KaogongMatchGame) return toast('配对闯关脚本未加载');
+    const onRateFormula = async (id, mastery) => {
+      await setFormulaMastery(id, mastery);
+      await loadFormulas();
+    };
+    window.KaogongMatchGame.open({ formulas: STATE.formulas || [], onRateFormula });
+  };
   $('#btn-open-import').onclick = () => openModal('modal-import');
   if ($('#btn-open-import-bank')) $('#btn-open-import-bank').onclick = () => openModal('modal-import');
 
