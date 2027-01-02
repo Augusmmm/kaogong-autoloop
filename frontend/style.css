@@ -869,3 +869,79 @@ body {
   .kg-mg-finish-actions { flex-direction: column-reverse; }
   .kg-mg-finish-actions .btn { width: 100%; }
 }
+
+/* ==================== 等成绩休眠存档模式 ==================== */
+.hibernation-card {
+  margin-bottom: 16px;
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 52%, var(--surface));
+}
+.hibernation-card .hibernation-title {
+  margin: 0 0 6px;
+  font-size: 17px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.hibernation-card .hibernation-sub {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+.hibernation-stats {
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line));
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+.hibernation-actions {
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.kg-hibernated-details {
+  padding: 0;
+  overflow: hidden;
+}
+.kg-hibernated-details[open] {
+  padding-bottom: 16px;
+}
+.kg-hibernated-summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 13px 16px;
+  font-size: 13px;
+  line-height: 1.5;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface-alt);
+  border-bottom: 1px solid transparent;
+  user-select: none;
+}
+.kg-hibernated-summary::-webkit-details-marker { display: none; }
+.kg-hibernated-summary::before {
+  content: '▸';
+  display: inline-block;
+  margin-right: 7px;
+  color: var(--accent);
+  transition: transform 0.15s ease;
+}
+.kg-hibernated-details[open] > .kg-hibernated-summary {
+  border-bottom-color: var(--line);
+  color: var(--ink);
+}
+.kg-hibernated-details[open] > .kg-hibernated-summary::before {
+  transform: rotate(90deg);
+}
+.kg-hibernated-summary:hover { color: var(--ink); }
+.kg-hibernated-details > .roi-card,
+.kg-hibernated-details > .grid-2,
+.kg-hibernated-details > .card {
+  margin: 16px 16px 0;
+}
+.kg-hibernated-details > .card.roi-card {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+}

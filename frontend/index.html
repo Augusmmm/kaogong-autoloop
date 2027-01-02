@@ -81,7 +81,20 @@
 
       <!-- Tab 1: 复盘总览 -->
       <section class="tab-panel active" id="tab-overview">
+        <div class="card hibernation-card" id="hibernation-card">
+          <h2 class="hibernation-title">当前阶段：2027 国省考等成绩（休眠存档中）</h2>
+          <p class="hibernation-sub">4 月前绝对主线为重症医学主治 359 · 宁波鄞州医保中心进面后再启动面试准备；每日 03:00 自动备份已开启。</p>
+          <div class="hibernation-stats" id="hibernation-stats">正在读取历史存档…</div>
+          <div class="btn-group hibernation-actions">
+            <button class="btn btn-outline btn-sm" data-jump-tab="reviews">查看历史复盘报告</button>
+            <button class="btn btn-outline btn-sm" data-jump-tab="wrong">浏览错题存档</button>
+          </div>
+        </div>
+
         <div class="kpi-grid" id="kpi-grid"></div>
+
+        <details class="card kg-hibernated-details">
+          <summary class="kg-hibernated-summary">展开历史行测分析与后台工具（休眠期默认收起，避免干扰主治备考）</summary>
 
         <div class="card roi-card">
           <div class="card-head">
@@ -138,6 +151,7 @@
           </div>
           <div id="autoloop-panel" class="autoloop-panel"></div>
         </div>
+        </details>
       </section>
 
       <!-- Tab 2: 知识点与公式库 -->

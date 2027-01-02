@@ -147,6 +147,10 @@ async function loadDashboard() {
     fillCatSelect();
 
     const ov = d.overview;
+    const hibernationStats = $('#hibernation-stats');
+    if (hibernationStats) {
+      hibernationStats.textContent = `历史数据已安全保留：${ov.paper_count} 套试卷（${ov.total_questions} 题）· ${ov.wrong_active} 道活跃错题 · ${ov.review_count} 份复盘报告`;
+    }
     const badge = $('#nav-untagged-badge');
     badge.textContent = ov.wrong_untagged;
     badge.classList.toggle('hidden', ov.wrong_untagged === 0);
